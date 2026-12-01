@@ -27,11 +27,13 @@ export interface ServerConfig {
   autoMessages: boolean;
   emailMode: 'simulated' | 'live';
   email: { apiKey: string; from: string; replyTo: string | null } | null;
-  routingMode: 'mock' | 'mapbox';
+  routingMode: 'mock' | 'mapbox' | 'google';
   storageMode: 'local' | 'supabase';
   localStorageDir: string;
   twilio: { accountSid: string; authToken: string; fromNumber: string; messagingServiceSid?: string } | null;
   mapboxToken: string | null;
+  /** Server key for Google road times and address lookups (Routes API + Geocoding API). Never sent to browsers. */
+  googleRoutesKey: string | null;
   /** Browser key for Google Places address suggestions. It is sent to the browser, so restrict it to your web addresses in Google Cloud. */
   googleMapsBrowserKey: string | null;
   supabase: { url: string; publishableKey: string; secretKey: string | null } | null;
@@ -75,11 +77,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     autoMessages: env.AUTO_MESSAGES === 'on',
     emailMode: appEnv === 'production' && wantsLive && env.RESEND_API_KEY && env.EMAIL_FROM ? 'live' : 'simulated',
     email: env.RESEND_API_KEY && env.EMAIL_FROM ? { apiKey: env.RESEND_API_KEY, from: env.EMAIL_FROM, replyTo: env.EMAIL_REPLY_TO || null } : null,
-    routingMode: env.ROUTING_MODE === 'mapbox' && env.MAPBOX_TOKEN ? 'mapbox' : 'mock',
+    routingMode: env.ROUTING_MODE === 'google' && env.GOOGLE_ROUTES_API_KEY ? 'google' : env.ROUTING_MODE === 'mapbox' && env.MAPBOX_TOKEN ? 'mapbox' : 'mock',
     storageMode: env.STORAGE_MODE === 'supabase' ? 'supabase' : 'local',
     localStorageDir: env.LOCAL_STORAGE_DIR ?? path.join(root, '.data', 'photos'),
     twilio,
     mapboxToken: env.MAPBOX_TOKEN ?? null,
+    googleRoutesKey: env.GOOGLE_ROUTES_API_KEY || null,
     googleMapsBrowserKey: env.GOOGLE_MAPS_API_KEY || null,
     // New key names (publishable/secret) preferred; legacy anon/service_role names still accepted.
     supabase:

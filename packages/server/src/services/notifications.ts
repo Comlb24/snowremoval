@@ -6,6 +6,7 @@ import { getMessenger } from '../adapters/messaging';
 import { requireRole } from '../auth';
 import { log } from '../log';
 import { contactFor, recomputeRoute, RECIPIENT_COLUMNS } from './schedule';
+import { purgeOldTravelTimes } from './travel';
 
 const MAX_ATTEMPTS = 3;
 const STALE_SENDING_MINUTES = 10;
@@ -36,6 +37,8 @@ export async function runSchedulerTick(now = new Date()) {
     cancelled += res.cancelled;
   }
   const sent = await sendDueNotifications(now);
+  // Road times may be kept for 30 days only.
+  await purgeOldTravelTimes().catch((e) => log.warn(`Could not delete old road times: ${e?.message ?? e}`));
   return { routes: routes.length, created, cancelled, ...sent };
 }
 

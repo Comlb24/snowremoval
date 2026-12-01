@@ -15,3 +15,4 @@ export * from './services/status';
 export * from './services/admin';
 export * from './services/mailboxes';
 export * from './xlsx';
+export * from './services/travel';

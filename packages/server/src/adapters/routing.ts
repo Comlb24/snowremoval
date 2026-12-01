@@ -12,17 +12,22 @@ export interface GeocodeResult extends LatLng {
 }
 
 export interface RoutingProvider {
-  name: 'mock' | 'mapbox';
+  name: 'mock' | 'mapbox' | 'google';
   /** True when results are not real road data. The UI must label these as simulated. */
   simulated: boolean;
   geocode(address: string): Promise<GeocodeResult | null>;
   /** Driving minutes between every pair of points. matrix[i][j] = i -> j. */
   matrix(points: LatLng[]): Promise<number[][]>;
+  /**
+   * Driving minutes from one origin to a few destinations (null when there is no road route).
+   * Providers that bill per pair offer this, so the app can ask only for nearby pairs and save them.
+   */
+  pairs?(origin: LatLng, destinations: LatLng[]): Promise<(number | null)[]>;
 }
 
 const MONCTON = { lat: 46.0878, lng: -64.7782 };
 
-function haversineKm(a: LatLng, b: LatLng) {
+export function haversineKm(a: LatLng, b: LatLng) {
   const R = 6371;
   const dLat = ((b.lat - a.lat) * Math.PI) / 180;
   const dLng = ((b.lng - a.lng) * Math.PI) / 180;
@@ -45,9 +50,71 @@ export const mockRouting: RoutingProvider = {
     return { lat: +(MONCTON.lat + dLat * 0.12).toFixed(6), lng: +(MONCTON.lng + dLng * 0.18).toFixed(6), label: address.trim(), source: 'simulated' };
   },
   async matrix(points) {
-    return points.map((a) => points.map((b) => (a === b ? 0 : Math.round(((haversineKm(a, b) * 1.4) / 35) * 60 + 2))));
+    return points.map((a) => points.map((b) => (a === b ? 0 : estimateMinutes(a, b))));
   },
 };
+
+/** Rough driving minutes from distance alone: × 1.4 for road detours, at 35 km/h, plus 2 minutes per leg. */
+export function estimateMinutes(a: LatLng, b: LatLng) {
+  return Math.round(((haversineKm(a, b) * 1.4) / 35) * 60 + 2);
+}
+
+/**
+ * Google Routes API (Compute Route Matrix, driving, no live traffic: the "Essentials" price) and
+ * Geocoding API. Needs a server key with both APIs turned on (not the browser key, which only works
+ * from your web pages).
+ */
+export function googleRouting(key: string): RoutingProvider {
+  const point = (p: LatLng) => ({ waypoint: { location: { latLng: { latitude: p.lat, longitude: p.lng } } } });
+  async function pairs(origin: LatLng, destinations: LatLng[]): Promise<(number | null)[]> {
+    if (!destinations.length) return [];
+    const res = await fetch('https://routes.googleapis.com/distanceMatrix/v2:computeRouteMatrix', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': 'originIndex,destinationIndex,duration,condition' },
+      body: JSON.stringify({ origins: [point(origin)], destinations: destinations.map(point), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_UNAWARE' }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`Road time lookup failed (${res.status})${/API_KEY|PERMISSION|not been used|disabled/i.test(detail) ? ': check that the Routes API is turned on for the Google server key' : ''}`);
+    }
+    const body: any[] = await res.json();
+    const out: (number | null)[] = destinations.map(() => null);
+    for (const e of body) {
+      if (e.condition !== 'ROUTE_EXISTS' || typeof e.duration !== 'string') continue;
+      out[e.destinationIndex ?? 0] = Math.round((parseFloat(e.duration) / 60) * 10) / 10;
+    }
+    return out;
+  }
+  return {
+    name: 'google',
+    simulated: false,
+    async geocode(address) {
+      const start = config().defaultStart;
+      const u = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+      u.searchParams.set('address', address.slice(0, 256));
+      u.searchParams.set('components', 'country:CA');
+      u.searchParams.set('bounds', `${start.lat - 0.5},${start.lng - 0.7}|${start.lat + 0.5},${start.lng + 0.7}`);
+      u.searchParams.set('key', key);
+      const res = await fetch(u);
+      if (!res.ok) throw new Error(`Address lookup failed (${res.status})`);
+      const body: any = await res.json();
+      if (body.status === 'ZERO_RESULTS') return null;
+      if (body.status !== 'OK') throw new Error(`Address lookup failed (${body.status}${body.status === 'REQUEST_DENIED' ? ': check that the Geocoding API is turned on for the Google server key' : ''})`);
+      const r = body.results[0];
+      return { lat: r.geometry.location.lat, lng: r.geometry.location.lng, label: String(r.formatted_address).replace(/, Canada$/, ''), source: 'geocoded' };
+    },
+    pairs,
+    // Full matrix (only used if a caller asks for every pair): one origin at a time.
+    async matrix(points) {
+      const out: number[][] = [];
+      for (const [i, p] of points.entries()) {
+        const row = await pairs(p, points);
+        out.push(row.map((m, j) => (i === j ? 0 : m ?? estimateMinutes(p, points[j]))));
+      }
+      return out;
+    },
+  };
+}
 
 /** Mapbox Geocoding v6 + Matrix API (mapbox/driving, max 25 coordinates per request). */
 export function mapboxRouting(token: string): RoutingProvider {
@@ -109,7 +176,15 @@ function range(a: number, b: number) {
   return Array.from({ length: b - a }, (_, i) => a + i);
 }
 
+let override: RoutingProvider | null = null;
+/** For tests: use this provider instead of the configured one (null to reset). */
+export function setRoutingProvider(p: RoutingProvider | null) {
+  override = p;
+}
+
 export function getRouting(): RoutingProvider {
+  if (override) return override;
   const c = config();
+  if (c.routingMode === 'google' && c.googleRoutesKey) return googleRouting(c.googleRoutesKey);
   return c.routingMode === 'mapbox' && c.mapboxToken ? mapboxRouting(c.mapboxToken) : mockRouting;
 }

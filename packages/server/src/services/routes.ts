@@ -5,6 +5,7 @@ import { config } from '../env';
 import { requireRole } from '../auth';
 import { getRouting } from '../adapters/routing';
 import { recomputeRoute, previewNotifications } from './schedule';
+import { travelMatrix, useRealLegs } from './travel';
 
 const ids = (v: string[]) => JSON.stringify(v);
 // JSON is sent as text and cast in SQL: postgres.js would otherwise JSON-encode a jsonb parameter a second time.
@@ -16,9 +17,33 @@ interface Matrix {
 }
 
 async function buildMatrix(start: { lat: number; lng: number }, props: { id: string; lat: number; lng: number }[]) {
-  const routing = getRouting();
-  const minutes = await routing.matrix([start, ...props.map((p) => ({ lat: p.lat, lng: p.lng }))]);
-  return { matrix: { ids: ['start', ...props.map((p) => p.id)], minutes } as Matrix, simulated: routing.simulated };
+  const { minutes, simulated } = await travelMatrix([start, ...props.map((p) => ({ lat: p.lat, lng: p.lng }))]);
+  return { matrix: { ids: ['start', ...props.map((p) => p.id)], minutes } as Matrix, simulated };
+}
+
+/**
+ * After the order is set: give every leg the driver will drive a real road time (saved times are
+ * reused; only missing legs are looked up), then rewrite the drive minutes. No-op for simulated routing.
+ */
+async function refreshLegs(user: SessionUser, routeId: string) {
+  if (!getRouting().pairs) return;
+  const data = await asUser(user, async (tx) => {
+    const [r] = await tx.query<{ travel_matrix: Matrix | null; start_lat: number; start_lng: number }>('select travel_matrix, start_lat, start_lng from routes where id = $1', [routeId]);
+    if (!r?.travel_matrix) return null;
+    const coords = await tx.query<{ id: string; lat: number; lng: number }>(`select id, lat, lng from properties where id in ${IN_IDS(1)}`, [ids(r.travel_matrix.ids.filter((k) => k !== 'start'))]);
+    const stops = await tx.query<{ id: string; property_id: string }>(`select id, property_id from route_stops where route_id = $1 and status <> 'removed' order by position`, [routeId]);
+    return { r, coords, stops };
+  });
+  if (!data) return;
+  const m = data.r.travel_matrix!;
+  const at = new Map(data.coords.map((c) => [c.id, { lat: Number(c.lat), lng: Number(c.lng) }]));
+  const points = m.ids.map((k) => (k === 'start' ? { lat: Number(data.r.start_lat), lng: Number(data.r.start_lng) } : at.get(k) ?? { lat: 0, lng: 0 }));
+  const order = data.stops.map((s) => m.ids.indexOf(s.property_id)).filter((i) => i > 0);
+  if (!(await useRealLegs(points, order, m.minutes))) return;
+  await asUser(user, async (tx) => {
+    await tx.query('update routes set travel_matrix = $2::text::jsonb, updated_at = now() where id = $1', [routeId, JSON.stringify(m)]);
+    await applyOrder(tx, routeId, data.stops.map((s) => s.id));
+  });
 }
 
 /** Write drive minutes and positions from the cached matrix for a given order of stop ids. */
@@ -100,6 +125,7 @@ export async function createDraftRoute(user: SessionUser, raw: RouteDraftInput) 
   const order = suggestOrder(matrix.minutes).map((i) => props[i - 1]);
   const name = kind === 'mailboxes' ? `${MAILBOX_OWNER_NAME} mailboxes` : '';
   const routeId = await asUser(user, (tx) => insertRoute(tx, user, { ...input, name, kind, groupId: null }, order, matrix, simulated));
+  await refreshLegs(user, routeId);
   await recompute(routeId);
   return routeId;
 }
@@ -132,7 +158,10 @@ export async function createMailboxRoutes(user: SessionUser, raw: MailboxRoutesI
     }
     return out;
   });
-  for (const id of routeIds) await recompute(id);
+  for (const id of routeIds) {
+    await refreshLegs(user, id);
+    await recompute(id);
+  }
   return { routeIds, groupId };
 }
 
@@ -149,6 +178,7 @@ export async function reorderStops(user: SessionUser, routeId: string, orderedSt
     await assertEditable(tx, routeId);
     await applyOrder(tx, routeId, orderedStopIds);
   });
+  await refreshLegs(user, routeId);
   return recompute(routeId);
 }
 
@@ -191,6 +221,7 @@ export async function removeStop(user: SessionUser, routeId: string, stopId: str
     const rest = await tx.query<{ id: string }>(`select id from route_stops where route_id = $1 and status <> 'removed' order by position`, [routeId]);
     await applyOrder(tx, routeId, rest.map((r) => r.id));
   });
+  await refreshLegs(user, routeId);
   return recompute(routeId);
 }
 
@@ -221,6 +252,7 @@ export async function addStops(user: SessionUser, routeId: string, propertyIds: 
     const rest = await tx.query<{ id: string }>(`select id from route_stops where route_id = $1 and status <> 'removed' order by position`, [routeId]);
     await applyOrder(tx, routeId, rest.map((r) => r.id));
   });
+  await refreshLegs(user, routeId);
   return recompute(routeId);
 }
 
@@ -335,6 +367,7 @@ export async function moveStopsToRoute(user: SessionUser, fromRouteId: string, s
     await applyOrder(tx, fromRouteId, rest.map((r) => r.id));
     return stops.map((s) => s.property_id);
   });
+  await refreshLegs(user, fromRouteId);
   await recompute(fromRouteId);
   await addStops(user, toRouteId, propertyIds);
   await resuggestOrder(user, toRouteId);
