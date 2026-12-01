@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { asSystem, asUser, type SessionUser } from '../db';
 import { config } from '../env';
 import { requireRole } from '../auth';
+import { driverPeriodHours } from './pay';
 
 /** Overview page: today's routes, blocked stops, failed notifications. */
 export async function overview(user: SessionUser) {
@@ -45,16 +46,19 @@ export async function overview(user: SessionUser) {
 export async function listDrivers(user: SessionUser) {
   requireRole(user, 'admin');
   const today = localDate(new Date(), config().timeZone);
-  return asUser(user, (tx) =>
-    tx.query<any>(
+  return asUser(user, async (tx) => {
+    const hours = await driverPeriodHours(tx);
+    const rows = await tx.query<any>(
       `select p.id, p.full_name, p.email, p.active,
+              (select r.hourly_rate::float8 from driver_pay_rates r where r.driver_id = p.id and r.effective_from <= $1 order by r.effective_from desc limit 1) as hourly_rate,
               (select count(*)::int from routes r where r.driver_id = p.id and r.service_date = $1 and r.status <> 'cancelled') as routes_today,
               (select json_build_object('id', r.id, 'status', r.status) from routes r where r.driver_id = p.id and r.service_date = $1 and r.status not in ('cancelled', 'draft') order by r.planned_start limit 1) as current_route,
               (select max(sh.started_at) from shifts sh where sh.driver_id = p.id) as last_shift
          from profiles p where p.role = 'driver' order by p.active desc, p.full_name`,
       [today],
-    ),
-  );
+    );
+    return rows.map((r) => ({ ...r, period_hours: hours.get(r.id) ?? 0 }));
+  });
 }
 
 const accountInput = z.object({

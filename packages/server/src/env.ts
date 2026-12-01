@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_TIME_ZONE } from '@snow/core';
+import { DEFAULT_PAY_PERIOD_START, DEFAULT_TIME_ZONE } from '@snow/core';
 
 /**
  * Server configuration. Secrets are read only here, on the server.
@@ -12,6 +12,8 @@ import { DEFAULT_TIME_ZONE } from '@snow/core';
 export interface ServerConfig {
   appEnv: 'development' | 'production' | 'test';
   timeZone: string;
+  /** First day of a 2-week pay period ("YYYY-MM-DD"). Periods repeat every 14 days from it. */
+  payPeriodStart: string;
   businessName: string;
   publicBaseUrl: string;
   sessionSecret: string;
@@ -66,6 +68,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   return {
     appEnv,
     timeZone: env.TIME_ZONE ?? DEFAULT_TIME_ZONE,
+    payPeriodStart: /^\d{4}-\d{2}-\d{2}$/.test(env.PAY_PERIOD_START ?? '') ? env.PAY_PERIOD_START! : DEFAULT_PAY_PERIOD_START,
     businessName: env.BUSINESS_NAME ?? 'Demo Snow Co.',
     publicBaseUrl: (env.PUBLIC_BASE_URL ?? 'http://localhost:3100').replace(/\/$/, ''),
     sessionSecret,

@@ -8,3 +8,4 @@ export * from './phone';
 export * from './schemas';
 export * from './csv';
 export * from './mailboxes';
+export * from './pay';

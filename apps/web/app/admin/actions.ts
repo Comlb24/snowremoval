@@ -209,6 +209,42 @@ export async function setDriverActiveAction(f: FormData) {
   redirect('/admin/drivers?msg=Saved');
 }
 
+// ---------------------------------------------------------------- driver pay
+const payPage = (f: FormData) => `/admin/drivers/${str(f, 'driverId')}${str(f, 'period') ? `?period=${encodeURIComponent(str(f, 'period'))}` : ''}`;
+const withMsg = (path: string, m: string) => `${path}${path.includes('?') ? '&' : '?'}msg=${encodeURIComponent(m)}`;
+
+export async function setDriverRateAction(f: FormData) {
+  const user = await requirePageRole('admin');
+  try {
+    await S.setDriverRate(user, { driverId: str(f, 'driverId'), hourlyRate: str(f, 'hourlyRate'), effectiveFrom: str(f, 'effectiveFrom') });
+  } catch (e) {
+    back(payPage(f), e);
+  }
+  redirect(withMsg(payPage(f), 'Hourly rate saved'));
+}
+
+export async function deleteDriverRateAction(f: FormData) {
+  const user = await requirePageRole('admin');
+  await S.deleteDriverRate(user, str(f, 'rateId'));
+  redirect(withMsg(payPage(f), 'Rate removed'));
+}
+
+export async function editShiftBlockAction(f: FormData) {
+  const user = await requirePageRole('admin');
+  try {
+    await S.editShiftBlock(user, { blockId: str(f, 'blockId'), startDate: str(f, 'startDate'), startTime: str(f, 'startTime'), endDate: str(f, 'endDate'), endTime: str(f, 'endTime') });
+  } catch (e) {
+    back(payPage(f), e);
+  }
+  redirect(withMsg(payPage(f), 'Times saved'));
+}
+
+export async function deleteShiftBlockAction(f: FormData) {
+  const user = await requirePageRole('admin');
+  await S.deleteShiftBlock(user, str(f, 'blockId'));
+  redirect(withMsg(payPage(f), 'Work block removed'));
+}
+
 // ---------------------------------------------------------------- communications
 export async function sendMessageAction(f: FormData) {
   const user = await requirePageRole('admin');
