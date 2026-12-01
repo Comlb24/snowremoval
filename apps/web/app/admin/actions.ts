@@ -165,6 +165,10 @@ export async function routeCommandAction(f: FormData) {
     else if (cmd === 'remove') await S.removeStop(user, routeId, str(f, 'stopId'));
     else if (cmd === 'resuggest') { await S.resuggestOrder(user, routeId); note = 'Order re-suggested'; }
     else if (cmd === 'add') await S.addStops(user, routeId, f.getAll('propertyIds').map(String));
+    else if (cmd === 'move') {
+      const r = await S.moveStopsToRoute(user, routeId, f.getAll('stopIds').map(String), str(f, 'toRouteId'));
+      note = `${r.moved} stop${r.moved === 1 ? '' : 's'} moved`;
+    }
     else if (cmd === 'details') await S.updateRouteDetails(user, routeId, { serviceDate: str(f, 'serviceDate'), plannedStartTime: str(f, 'plannedStartTime'), driverId: str(f, 'driverId') });
     else if (['publish', 'pause', 'resume', 'cancel'].includes(cmd)) {
       await S.setRouteStatus(user, routeId, cmd as S.RouteAction);

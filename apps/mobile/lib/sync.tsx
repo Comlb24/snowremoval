@@ -28,9 +28,20 @@ export interface DriverStop {
   service_minutes: number;
   /** When the client was told the driver is on the way. Missing in routes cached by older app versions. */
   on_my_way_at?: string | null;
+  /** 'mailbox' for Canada Post boxes. Missing (= home) in routes cached by older app versions. */
+  kind?: 'home' | 'mailbox';
+  /** Canada Post site ID, for mailboxes. */
+  site_id?: string | null;
+  city?: string | null;
 }
+
+export const isMailbox = (s: Pick<DriverStop, 'kind'>) => s.kind === 'mailbox';
+/** Main line for a stop: the box ID for mailboxes, the address for homes. */
+export const stopTitle = (s: DriverStop) => (isMailbox(s) ? `📮 ${s.site_id ?? 'Mailbox'}` : s.address);
+/** Where a mailbox is, e.g. "ACROSS 101 GROSS AVE, MONCTON". */
+export const mailboxWhere = (s: DriverStop) => (s.city && !s.address.toUpperCase().includes(s.city.toUpperCase()) ? `${s.address}, ${s.city}` : s.address);
 export interface DriverRoute {
-  route: { id: string; service_date: string; planned_start: string; status: string; start_address: string; shift_started_at: string | null; shift_ended_at: string | null };
+  route: { id: string; service_date: string; planned_start: string; status: string; start_address: string; shift_started_at: string | null; shift_ended_at: string | null; name?: string; kind?: 'homes' | 'mailboxes' };
   stops: DriverStop[];
   fetchedAt: string;
 }

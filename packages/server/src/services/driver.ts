@@ -12,7 +12,7 @@ export async function myRoutes(user: SessionUser) {
   const today = localDate(new Date(), config().timeZone);
   return asUser(user, (tx) =>
     tx.query<any>(
-      `select r.id, r.service_date::text as service_date, r.planned_start, r.status, r.start_address,
+      `select r.id, r.service_date::text as service_date, r.planned_start, r.status, r.start_address, r.name, r.kind,
               sh.started_at as shift_started_at, sh.ended_at as shift_ended_at,
               count(s.id) filter (where s.status <> 'removed')::int as stop_count,
               count(s.id) filter (where s.status in ('completed', 'blocked'))::int as done_count
@@ -32,7 +32,7 @@ export async function driverRoute(user: SessionUser, routeId: string) {
   requireRole(user, 'driver');
   const data = await asUser(user, async (tx) => {
     const [route] = await tx.query<any>(
-      `select r.id, r.service_date::text as service_date, r.planned_start, r.status, r.start_address, r.start_lat, r.start_lng,
+      `select r.id, r.service_date::text as service_date, r.planned_start, r.status, r.start_address, r.start_lat, r.start_lng, r.name, r.kind,
               sh.started_at as shift_started_at, sh.ended_at as shift_ended_at
          from routes r left join shifts sh on sh.route_id = r.id where r.id = $1`,
       [routeId],
@@ -40,7 +40,7 @@ export async function driverRoute(user: SessionUser, routeId: string) {
     if (!route) return null;
     const stops = await tx.query<any>(
       `select s.id, s.position, s.status, s.est_arrival, s.window_start, s.window_end, s.started_at, s.finished_at, s.service_minutes,
-              p.id as property_id, p.address, p.lat, p.lng, p.instructions, p.equipment, c.name as client_name,
+              p.id as property_id, p.address, p.lat, p.lng, p.instructions, p.equipment, p.kind, p.site_id, p.extra->>'City' as city, c.name as client_name,
               v.note, v.block_reason, coalesce(v.photo_count, 0)::int as photo_count
          from route_stops s join properties p on p.id = s.property_id join clients c on c.id = p.client_id
          left join visits v on v.route_stop_id = s.id

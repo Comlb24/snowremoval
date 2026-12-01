@@ -1,4 +1,5 @@
-import { routeDraftSchema, suggestOrder, zonedToUtc, type RouteDraftInput } from '@snow/core';
+import { randomUUID } from 'node:crypto';
+import { areaNames, MAILBOX_OWNER_NAME, mailboxRoutesSchema, routeDraftSchema, splitByArea, suggestOrder, zonedToUtc, type MailboxRoutesInput, type RouteDraftInput, type RouteKind } from '@snow/core';
 import { asSystem, asUser, type SessionUser, type Tx } from '../db';
 import { config } from '../env';
 import { requireRole } from '../auth';
@@ -43,42 +44,96 @@ async function recompute(routeId: string) {
   return asSystem((tx) => recomputeRoute(tx, routeId));
 }
 
+type RouteProp = { id: string; lat: number; lng: number; service_minutes: number; address: string; kind: 'home' | 'mailbox' };
+
+/** Active properties for a new route, all of one kind (a route has homes or mailboxes, never both). */
+async function loadRouteProps(user: SessionUser, propertyIds: string[]) {
+  const props = await asUser(user, (tx) =>
+    tx.query<RouteProp>(`select id, lat, lng, service_minutes, address, kind from properties where active and id in ${IN_IDS(1)}`, [ids(propertyIds)]),
+  );
+  if (props.length !== new Set(propertyIds).size) throw new Error('Some properties are inactive or missing');
+  const kinds = new Set(props.map((p) => p.kind));
+  if (kinds.size > 1) throw new Error('A route has homes or mailboxes, not both. Make one route for each.');
+  const kind: RouteKind = kinds.has('mailbox') ? 'mailboxes' : 'homes';
+  return { props, kind };
+}
+
+interface NewRoute {
+  serviceDate: string;
+  plannedStartTime: string;
+  driverId: string;
+  startAddress: string;
+  startLat: number;
+  startLng: number;
+  name: string;
+  kind: RouteKind;
+  groupId: string | null;
+}
+
+/** Insert one draft route with its stops in the given order. `matrix` covers exactly the start and these stops. */
+async function insertRoute(tx: Tx, user: SessionUser, r: NewRoute, order: RouteProp[], matrix: Matrix, simulated: boolean) {
+  const plannedStart = zonedToUtc(r.serviceDate, r.plannedStartTime, config().timeZone);
+  const [row] = await tx.query<{ id: string }>(
+    `insert into routes (service_date, driver_id, planned_start, start_address, start_lat, start_lng, travel_matrix, matrix_simulated, created_by, name, kind, group_id)
+     values ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, $9, $10, $11, $12) returning id`,
+    [r.serviceDate, r.driverId, plannedStart.toISOString(), r.startAddress, r.startLat, r.startLng, JSON.stringify(matrix), simulated, user.id, r.name, r.kind, r.groupId],
+  );
+  let prev = 0;
+  for (let i = 0; i < order.length; i++) {
+    const cur = matrix.ids.indexOf(order[i].id);
+    await tx.query(
+      `insert into route_stops (route_id, property_id, position, drive_minutes, service_minutes) values ($1, $2, $3, $4, $5)`,
+      [row.id, order[i].id, i + 1, matrix.minutes[prev][cur], order[i].service_minutes],
+    );
+    prev = cur;
+  }
+  return row.id;
+}
+
 /** Create a draft route with a suggested efficient stop order. */
 export async function createDraftRoute(user: SessionUser, raw: RouteDraftInput) {
   requireRole(user, 'admin');
   const input = routeDraftSchema.parse(raw);
-  const c = config();
-  const props = await asUser(user, (tx) =>
-    tx.query<{ id: string; lat: number; lng: number; service_minutes: number; address: string }>(
-      `select id, lat, lng, service_minutes, address from properties where active and id in ${IN_IDS(1)}`,
-      [ids(input.propertyIds)],
-    ),
-  );
-  if (props.length !== new Set(input.propertyIds).size) throw new Error('Some properties are inactive or missing');
+  const { props, kind } = await loadRouteProps(user, input.propertyIds);
   const start = { lat: input.startLat, lng: input.startLng };
   const { matrix, simulated } = await buildMatrix(start, props);
   const order = suggestOrder(matrix.minutes).map((i) => props[i - 1]);
-  const plannedStart = zonedToUtc(input.serviceDate, input.plannedStartTime, c.timeZone);
-
-  const routeId = await asUser(user, async (tx) => {
-    const [r] = await tx.query<{ id: string }>(
-      `insert into routes (service_date, driver_id, planned_start, start_address, start_lat, start_lng, travel_matrix, matrix_simulated, created_by, name)
-       values ($1, $2, $3, $4, $5, $6, $7::text::jsonb, $8, $9, $10) returning id`,
-      [input.serviceDate, input.driverId, plannedStart.toISOString(), input.startAddress, input.startLat, input.startLng, JSON.stringify(matrix), simulated, user.id, ''],
-    );
-    let prev = 0;
-    for (let i = 0; i < order.length; i++) {
-      const cur = matrix.ids.indexOf(order[i].id);
-      await tx.query(
-        `insert into route_stops (route_id, property_id, position, drive_minutes, service_minutes) values ($1, $2, $3, $4, $5)`,
-        [r.id, order[i].id, i + 1, matrix.minutes[prev][cur], order[i].service_minutes],
-      );
-      prev = cur;
-    }
-    return r.id;
-  });
+  const name = kind === 'mailboxes' ? `${MAILBOX_OWNER_NAME} mailboxes` : '';
+  const routeId = await asUser(user, (tx) => insertRoute(tx, user, { ...input, name, kind, groupId: null }, order, matrix, simulated));
   await recompute(routeId);
   return routeId;
+}
+
+/**
+ * Mailbox routes for one or more drivers. With several drivers the boxes are split by area
+ * (balanced by time), one draft route each, linked by a group so the office sees combined progress.
+ * Travel times are fetched once for all boxes; each route keeps the part it needs.
+ */
+export async function createMailboxRoutes(user: SessionUser, raw: MailboxRoutesInput) {
+  requireRole(user, 'admin');
+  const input = mailboxRoutesSchema.parse(raw);
+  const { props, kind } = await loadRouteProps(user, input.propertyIds);
+  if (kind !== 'mailboxes') throw new Error('Pick mailboxes for a mailbox route');
+  if (input.driverIds.length > props.length) throw new Error('Pick fewer drivers than mailboxes');
+  const start = { lat: input.startLat, lng: input.startLng };
+  const { matrix, simulated } = await buildMatrix(start, props);
+  const split = splitByArea(matrix.minutes, props.map((p) => p.service_minutes), input.driverIds.length);
+  const groups = split.groups.map((g) => g.map((i) => props[i - 1]));
+  const areas = areaNames(groups);
+  const groupId = groups.length > 1 ? randomUUID() : null;
+  const routeIds = await asUser(user, async (tx) => {
+    const out: string[] = [];
+    for (let k = 0; k < groups.length; k++) {
+      const keys = ['start', ...groups[k].map((p) => p.id)];
+      const idx = keys.map((key) => matrix.ids.indexOf(key));
+      const sub: Matrix = { ids: keys, minutes: idx.map((a) => idx.map((b) => matrix.minutes[a][b])) };
+      const name = groups.length > 1 ? `${MAILBOX_OWNER_NAME} – ${areas[k]}` : `${MAILBOX_OWNER_NAME} mailboxes`;
+      out.push(await insertRoute(tx, user, { ...input, driverId: input.driverIds[k], name, kind, groupId }, groups[k], sub, simulated));
+    }
+    return out;
+  });
+  for (const id of routeIds) await recompute(id);
+  return { routeIds, groupId };
 }
 
 async function assertEditable(tx: Tx, routeId: string) {
@@ -144,9 +199,11 @@ export async function addStops(user: SessionUser, routeId: string, propertyIds: 
   requireRole(user, 'admin');
   const data = await asUser(user, async (tx) => {
     await assertEditable(tx, routeId);
-    const [r] = await tx.query<any>('select start_lat, start_lng from routes where id = $1', [routeId]);
+    const [r] = await tx.query<any>('select start_lat, start_lng, kind from routes where id = $1', [routeId]);
     const existing = await tx.query<any>(`select s.id, s.property_id, s.status, p.lat, p.lng from route_stops s join properties p on p.id = s.property_id where s.route_id = $1 order by s.position`, [routeId]);
-    const fresh = await tx.query<any>(`select id, lat, lng, service_minutes from properties where active and id in ${IN_IDS(1)}`, [ids(propertyIds)]);
+    const fresh = await tx.query<any>(`select id, lat, lng, service_minutes, kind from properties where active and id in ${IN_IDS(1)}`, [ids(propertyIds)]);
+    const want = r.kind === 'mailboxes' ? 'mailbox' : 'home';
+    if (fresh.some((p: any) => p.kind !== want)) throw new Error(r.kind === 'mailboxes' ? 'Only mailboxes can be added to a mailbox route' : 'Mailboxes cannot be added to a homes route');
     return { r, existing, fresh };
   });
   const newOnes = data.fresh.filter((p: any) => !data.existing.some((e: any) => e.property_id === p.id && e.status !== 'removed'));
@@ -203,6 +260,7 @@ export async function listRoutes(user: SessionUser, opts: { from?: string; to?: 
   return asUser(user, (tx) =>
     tx.query<any>(
       `select r.id, r.service_date::text as service_date, r.planned_start, r.status, r.start_address, r.matrix_simulated, p.full_name as driver_name, r.driver_id,
+              r.name, r.kind, r.group_id,
               count(s.id) filter (where s.status <> 'removed')::int as stop_count,
               count(s.id) filter (where s.status = 'completed')::int as completed_count,
               count(s.id) filter (where s.status = 'blocked')::int as blocked_count,
@@ -225,7 +283,7 @@ export async function getRouteDetail(user: SessionUser, routeId: string) {
     );
     if (!route) return null;
     const stops = await tx.query<any>(
-      `select s.*, p.address, p.instructions, p.equipment, p.location_source, c.id as client_id, c.name as client_name, c.opted_out,
+      `select s.*, p.address, p.instructions, p.equipment, p.location_source, p.kind, p.site_id, p.extra, c.id as client_id, c.name as client_name, c.opted_out,
               (pr.property_id is not null) as to_resident, coalesce(pr.notify_channel, c.notify_channel) as notify_channel,
               v.note, v.block_reason, v.photo_count, v.completed_at, v.blocked_at,
               (select n.status from notifications n where n.route_stop_id = s.id and n.kind <> 'manual' and n.status <> 'cancelled' order by n.created_at desc limit 1) as last_notification_status
@@ -241,8 +299,65 @@ export async function getRouteDetail(user: SessionUser, routeId: string) {
          from notifications n join clients c on c.id = n.client_id where n.route_id = $1 order by n.scheduled_at`,
       [routeId],
     );
-    return { route, stops, notifications };
+    // Other open routes of the same kind on the same day: where pending stops can be moved.
+    const moveTargets = await tx.query<{ id: string; name: string; driver_name: string; status: string }>(
+      `select r.id, r.name, p.full_name as driver_name, r.status from routes r join profiles p on p.id = r.driver_id
+        where r.id <> $1 and r.kind = $2 and r.service_date = $3::date and r.status not in ('completed', 'cancelled')
+        order by (r.group_id is not distinct from $4::uuid) desc, p.full_name`,
+      [routeId, route.kind, route.service_date, route.group_id],
+    );
+    return { route, stops, notifications, moveTargets };
   });
+}
+
+/**
+ * Move stops that have not started yet to another open route of the same kind (for example when one
+ * driver finishes early). Travel times on the receiving route are fetched again and its open stops are
+ * put back in a good order. Each route's driver sees the change on their next refresh.
+ */
+export async function moveStopsToRoute(user: SessionUser, fromRouteId: string, stopIds: string[], toRouteId: string) {
+  requireRole(user, 'admin');
+  if (!stopIds.length) throw new Error('Pick the stops to move');
+  if (fromRouteId === toRouteId) throw new Error('Pick a different route');
+  const propertyIds = await asUser(user, async (tx) => {
+    await assertEditable(tx, fromRouteId);
+    await assertEditable(tx, toRouteId);
+    const routes = await tx.query<{ id: string; kind: string }>('select id, kind from routes where id in ($1, $2)', [fromRouteId, toRouteId]);
+    if (routes.length !== 2 || routes[0].kind !== routes[1].kind) throw new Error('Stops can move only between routes of the same kind');
+    const stops = await tx.query<{ id: string; property_id: string; status: string }>(
+      `select id, property_id, status from route_stops where route_id = $1 and id in ${IN_IDS(2)}`,
+      [fromRouteId, ids(stopIds)],
+    );
+    if (stops.length !== new Set(stopIds).size) throw new Error('Some stops are not on this route');
+    if (stops.some((s) => s.status !== 'pending')) throw new Error('Only stops that have not started can be moved');
+    await tx.query(`update route_stops set status = 'removed', updated_at = now() where id in ${IN_IDS(1)}`, [ids(stopIds)]);
+    const rest = await tx.query<{ id: string }>(`select id from route_stops where route_id = $1 and status <> 'removed' order by position`, [fromRouteId]);
+    await applyOrder(tx, fromRouteId, rest.map((r) => r.id));
+    return stops.map((s) => s.property_id);
+  });
+  await recompute(fromRouteId);
+  await addStops(user, toRouteId, propertyIds);
+  await resuggestOrder(user, toRouteId);
+  return { moved: propertyIds.length };
+}
+
+/** Routes created together by a split, with combined progress. */
+export async function getRouteGroup(user: SessionUser, groupId: string) {
+  requireRole(user, 'admin');
+  const routes = await asUser(user, (tx) =>
+    tx.query<any>(
+      `select r.id, r.name, r.kind, r.status, r.service_date::text as service_date, r.planned_start, r.matrix_simulated, r.driver_id, p.full_name as driver_name,
+              count(s.id) filter (where s.status <> 'removed')::int as stop_count,
+              count(s.id) filter (where s.status = 'completed')::int as completed_count,
+              count(s.id) filter (where s.status = 'blocked')::int as blocked_count,
+              coalesce(sum(s.drive_minutes + s.service_minutes) filter (where s.status <> 'removed'), 0)::float8 as planned_minutes,
+              max(s.est_arrival + make_interval(mins => s.service_minutes)) filter (where s.status <> 'removed') as est_finish
+         from routes r join profiles p on p.id = r.driver_id left join route_stops s on s.route_id = r.id
+        where r.group_id = $1 group by r.id, p.full_name order by r.name`,
+      [groupId],
+    ),
+  );
+  return routes.length ? routes : null;
 }
 
 export async function getRoutePreview(user: SessionUser, routeId: string) {

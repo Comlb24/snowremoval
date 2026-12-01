@@ -6,6 +6,7 @@ const ITEMS = [
   { href: '/admin', label: 'Overview' },
   { href: '/admin/clients', label: 'Clients' },
   { href: '/admin/properties', label: 'Properties' },
+  { href: '/admin/mailboxes', label: '📮 Mailboxes' },
   { href: '/admin/routes', label: 'Routes' },
   { href: '/admin/drivers', label: 'Drivers' },
   { href: '/admin/communications', label: 'Communications' },

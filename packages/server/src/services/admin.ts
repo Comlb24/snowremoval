@@ -11,7 +11,7 @@ export async function overview(user: SessionUser) {
   const today = localDate(new Date(), config().timeZone);
   return asUser(user, async (tx) => {
     const routes = await tx.query<any>(
-      `select r.id, r.status, r.planned_start, p.full_name as driver_name, sh.started_at as shift_started_at,
+      `select r.id, r.status, r.planned_start, r.name, r.kind, r.group_id, p.full_name as driver_name, sh.started_at as shift_started_at,
               count(s.id) filter (where s.status <> 'removed')::int as stop_count,
               count(s.id) filter (where s.status = 'completed')::int as completed_count,
               count(s.id) filter (where s.status = 'blocked')::int as blocked_count,
@@ -33,7 +33,8 @@ export async function overview(user: SessionUser) {
         where n.status = 'failed' and n.created_at > now() - interval '3 days' order by n.failed_at desc limit 20`,
     );
     const [counts] = await tx.query<any>(
-      `select (select count(*)::int from clients) as clients, (select count(*)::int from properties where active) as properties,
+      `select (select count(*)::int from clients where not internal) as clients, (select count(*)::int from properties where active and kind = 'home') as properties,
+              (select count(*)::int from properties where active and kind = 'mailbox') as mailboxes,
               (select count(*)::int from notifications where status = 'scheduled') as scheduled,
               (select count(*)::int from notifications where status in ('sent', 'delivered') and sent_at > now() - interval '1 day') as sent_today`,
     );

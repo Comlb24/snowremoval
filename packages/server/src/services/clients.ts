@@ -16,7 +16,8 @@ export async function listClients(user: SessionUser, search = '') {
               (select coalesce(sum(cp.amount), 0) from client_payments cp where cp.client_id = c.id)::float8 as paid_total
          from clients c left join client_contacts cc on cc.client_id = c.id left join properties p on p.client_id = c.id
          left join property_admin_details d on d.property_id = p.id
-        where $1 = '' or c.name ilike '%' || $1 || '%' or p.address ilike '%' || $1 || '%' or (regexp_replace($1, '\\D', '', 'g') <> '' and cc.phone like '%' || regexp_replace($1, '\\D', '', 'g') || '%')
+        where not c.internal
+          and ($1 = '' or c.name ilike '%' || $1 || '%' or p.address ilike '%' || $1 || '%' or (regexp_replace($1, '\\D', '', 'g') <> '' and cc.phone like '%' || regexp_replace($1, '\\D', '', 'g') || '%'))
         group by c.id, cc.phone, cc.email order by c.name`,
       [search.trim()],
     ),
@@ -242,7 +243,7 @@ export async function listProperties(user: SessionUser, search = '') {
               d.quoted_amount::float8 as quoted_amount, coalesce(d.office_notes, '') as office_notes, ${RESIDENT_COLUMNS}
          from properties p join clients c on c.id = p.client_id left join property_admin_details d on d.property_id = p.id
          left join property_residents pr on pr.property_id = p.id
-        where $1 = '' or p.address ilike '%' || $1 || '%' or c.name ilike '%' || $1 || '%' or pr.name ilike '%' || $1 || '%'
+        where p.kind = 'home' and ($1 = '' or p.address ilike '%' || $1 || '%' or c.name ilike '%' || $1 || '%' or pr.name ilike '%' || $1 || '%')
         order by p.active desc, p.address`,
       [search.trim()],
     ),
@@ -252,7 +253,7 @@ export async function listProperties(user: SessionUser, search = '') {
 /** Short list of clients for the owner drop-down. */
 export async function clientOptions(user: SessionUser) {
   requireRole(user, 'admin');
-  return asUser(user, (tx) => tx.query<{ id: string; name: string }>('select id, name from clients order by name'));
+  return asUser(user, (tx) => tx.query<{ id: string; name: string }>('select id, name from clients where not internal order by name'));
 }
 
 // ---------------------------------------------------------------- payments (admin only)
@@ -291,12 +292,16 @@ export async function revokeStatusLinks(user: SessionUser, propertyId: string) {
   await asUser(user, (tx) => tx.query('update status_links set revoked_at = now() where property_id = $1 and revoked_at is null', [propertyId]));
 }
 
-export async function listActiveProperties(user: SessionUser) {
+/** Active properties for building routes. Homes and mailboxes are never mixed on one route. */
+export async function listActiveProperties(user: SessionUser, kind?: 'home' | 'mailbox') {
   requireRole(user, 'admin');
   return asUser(user, (tx) =>
     tx.query<any>(
-      `select p.id, p.address, p.lat, p.lng, p.service_minutes, p.location_source, c.name as client_name, c.opted_out
-         from properties p join clients c on c.id = p.client_id where p.active order by c.name, p.address`,
+      `select p.id, p.kind, p.site_id, p.address, p.lat, p.lng, p.service_minutes, p.location_source, p.extra, c.name as client_name, c.opted_out
+         from properties p join clients c on c.id = p.client_id
+        where p.active and ($1::text is null or p.kind = $1)
+        order by case when p.kind = 'mailbox' then p.site_id end, c.name, p.address`,
+      [kind ?? null],
     ),
   );
 }

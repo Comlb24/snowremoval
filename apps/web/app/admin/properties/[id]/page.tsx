@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { cookies } from 'next/headers';
 import { clientOptions, config, getProperty } from '@snow/server';
 import { requirePageRole } from '@/lib/session';
@@ -14,6 +14,7 @@ export default async function PropertyPage({ params, searchParams }: { params: P
   const sp = await searchParams;
   const [p, clients] = await Promise.all([getProperty(user, id), clientOptions(user)]);
   if (!p) notFound();
+  if (p.kind === 'mailbox') redirect(`/admin/mailboxes/${p.id}`);
   const flashLink = (await cookies()).get('snow_flash_link')?.value;
 
   return (

@@ -22,6 +22,8 @@ export interface StopRow {
   client_name: string;
   notify_channel: Channel;
   opted_out: boolean;
+  /** Internal owners (Canada Post mailboxes) never get messages. */
+  internal: boolean;
   phone: string | null;
   email: string | null;
   /** Who the message is for: the resident when the property has one, otherwise the owner. */
@@ -61,7 +63,7 @@ export async function loadRouteForSchedule(tx: Tx, routeId: string, lock = false
   if (!route) return null;
   const stops = await tx.query<StopRow>(
     `select s.id, s.route_id, s.property_id, s.position, s.drive_minutes, s.service_minutes, s.status, s.started_at, s.finished_at,
-            p.address, p.active as property_active, c.id as client_id, c.name as client_name, c.opted_out,
+            p.address, p.active as property_active, c.id as client_id, c.name as client_name, c.opted_out, c.internal,
             ${RECIPIENT_COLUMNS}
        from route_stops s
        join properties p on p.id = s.property_id
@@ -108,7 +110,7 @@ function plannerStops(stops: StopRow[], est: StopEstimate[]) {
     stopId: s.id,
     status: s.status,
     estimate: est[i],
-    eligible: !s.opted_out && s.property_active && !!contactFor(s),
+    eligible: !s.opted_out && !s.internal && s.property_active && !!contactFor(s),
     channel: s.notify_channel,
     to: contactFor(s),
   }));
@@ -190,7 +192,7 @@ export async function previewNotifications(tx: Tx, routeId: string, now = new Da
     clientName: s.client_name,
     channel: s.notify_channel,
     toResident: s.to_resident,
-    eligible: !s.opted_out && s.property_active && !!contactFor(s),
+    eligible: !s.opted_out && !s.internal && s.property_active && !!contactFor(s),
     optedOut: s.opted_out,
     status: s.status,
     arrival: est[i].arrival?.toISOString() ?? null,

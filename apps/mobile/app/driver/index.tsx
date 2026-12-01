@@ -7,7 +7,7 @@ import { kvGet, kvSet } from '../../lib/store';
 import { useSync } from '../../lib/sync';
 import { Banner, Card, colors, dayText, StatusPill, SyncBar, time } from '../../components/ui';
 
-interface RouteSummary { id: string; service_date: string; planned_start: string; status: string; stop_count: number; done_count: number; shift_started_at: string | null }
+interface RouteSummary { id: string; service_date: string; planned_start: string; status: string; stop_count: number; done_count: number; shift_started_at: string | null; name?: string; kind?: 'homes' | 'mailboxes' }
 
 export default function MyRoutes() {
   const { user, signOut } = useAuth();
@@ -62,7 +62,10 @@ export default function MyRoutes() {
               <Text style={{ fontSize: 20, fontWeight: '700' }}>{dayText(r.service_date)}</Text>
               <StatusPill status={r.status} />
             </View>
-            <Text style={{ fontSize: 16, color: colors.muted }}>Start {time(r.planned_start)} · {r.done_count} of {r.stop_count} stops done</Text>
+            {r.kind === 'mailboxes' || r.name ? (
+              <Text style={{ fontSize: 17, fontWeight: '700', marginBottom: 4 }}>{r.kind === 'mailboxes' ? '📮 ' : ''}{r.name || 'Mailboxes'}</Text>
+            ) : null}
+            <Text style={{ fontSize: 16, color: colors.muted }}>Start {time(r.planned_start)} · {r.done_count} of {r.stop_count} {r.kind === 'mailboxes' ? 'mailboxes' : 'stops'} done</Text>
           </Card>
         </Pressable>
       ))}

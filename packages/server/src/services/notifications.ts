@@ -74,7 +74,7 @@ export async function sendDueNotifications(now = new Date()) {
     if (n.kind !== 'manual') {
       const [ok] = await asSystem((tx) =>
         tx.query<{ ok: boolean }>(
-          `select (r.status = any($2::text::text[]) and s.status = 'pending' and not c.opted_out and p.active) as ok
+          `select (r.status = any($2::text::text[]) and s.status = 'pending' and not c.opted_out and not c.internal and p.active) as ok
              from route_stops s join routes r on r.id = s.route_id join properties p on p.id = s.property_id join clients c on c.id = p.client_id
             where s.id = $1`,
           [n.route_stop_id, `{${NOTIFYING_ROUTE_STATUSES.join(',')}}`],
@@ -86,8 +86,8 @@ export async function sendDueNotifications(now = new Date()) {
         continue;
       }
     } else {
-      const [c] = await asSystem((tx) => tx.query<{ opted_out: boolean }>('select opted_out from clients where id = $1', [n.client_id]));
-      if (c?.opted_out) {
+      const [c] = await asSystem((tx) => tx.query<{ opted_out: boolean; internal: boolean }>('select opted_out, internal from clients where id = $1', [n.client_id]));
+      if (c?.opted_out || c?.internal) {
         await asSystem((tx) => tx.query(`update notifications set status = 'cancelled', cancel_reason = 'Client opted out', updated_at = now() where id = $1`, [n.id]));
         skipped++;
         continue;
@@ -143,13 +143,13 @@ export async function sendManualMessage(user: SessionUser, raw: ManualMessageInp
   const targets = await asUser(user, (tx) =>
     input.target.type === 'client'
       ? tx.query<any>(
-          `select c.id as client_id, c.notify_channel, c.opted_out, cc.phone, cc.email, null::uuid as route_id, null::uuid as property_id, null::uuid as stop_id
+          `select c.id as client_id, c.notify_channel, c.opted_out, c.internal, cc.phone, cc.email, null::uuid as route_id, null::uuid as property_id, null::uuid as stop_id
              from clients c left join client_contacts cc on cc.client_id = c.id where c.id = $1`,
           [input.target.clientId],
         )
       : tx.query<any>(
           // Route messages are about the property, so they go to the resident when there is one.
-          `select c.id as client_id, c.opted_out, ${RECIPIENT_COLUMNS}, s.route_id, s.property_id, s.id as stop_id
+          `select c.id as client_id, c.opted_out, c.internal, ${RECIPIENT_COLUMNS}, s.route_id, s.property_id, s.id as stop_id
              from route_stops s join properties p on p.id = s.property_id join clients c on c.id = p.client_id
              left join client_contacts cc on cc.client_id = c.id left join property_residents pr on pr.property_id = p.id
             where s.route_id = $1 and s.status <> 'removed'`,
@@ -162,7 +162,7 @@ export async function sendManualMessage(user: SessionUser, raw: ManualMessageInp
   await asUser(user, async (tx) => {
     for (const t of targets) {
       const to = contactFor(t);
-      if (t.opted_out || !to) {
+      if (t.opted_out || t.internal || !to) {
         skipped.push(t.client_id);
         continue;
       }
@@ -185,7 +185,7 @@ export const onMyWayKey = (stopId: string) => `on_my_way:${stopId}`;
 export type OnMyWayResult =
   | { result: 'sent' | 'already_sent'; at: string }
   | { result: 'failed'; error: string }
-  | { result: 'opted_out' | 'no_contact' };
+  | { result: 'opted_out' | 'no_contact' | 'not_applicable' };
 
 /** Driver: tell the client (or the property's resident) that the driver is on the way. Sent at once, once per stop. */
 export async function sendOnMyWay(user: SessionUser, rawStopId: string): Promise<OnMyWayResult> {
@@ -209,13 +209,15 @@ export async function sendOnMyWay(user: SessionUser, rawStopId: string): Promise
 
   const [t] = await asSystem((tx) =>
     tx.query<any>(
-      `select c.id as client_id, c.opted_out, p.address, s.route_id, s.property_id, ${RECIPIENT_COLUMNS}
+      `select c.id as client_id, c.opted_out, c.internal, p.address, s.route_id, s.property_id, ${RECIPIENT_COLUMNS}
          from route_stops s join properties p on p.id = s.property_id join clients c on c.id = p.client_id
          left join client_contacts cc on cc.client_id = c.id left join property_residents pr on pr.property_id = p.id
         where s.id = $1`,
       [stopId],
     ),
   );
+  // Mailboxes (internal owner): there is nobody to tell.
+  if (t.internal) return { result: 'not_applicable' };
   if (t.opted_out) return { result: 'opted_out' };
   const to = contactFor(t);
   if (!to) return { result: 'no_contact' };
