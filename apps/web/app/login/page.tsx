@@ -19,9 +19,14 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
       title="Welcome back"
       subtitle="Sign in to see your routes, visits and updates."
       footer={
-        <Link href="/privacy" className={glassLink}>
-          Privacy Policy
-        </Link>
+        <span className="flex justify-center gap-5">
+          <Link href="/support" className={glassLink}>
+            Support
+          </Link>
+          <Link href="/privacy" className={glassLink}>
+            Privacy Policy
+          </Link>
+        </span>
       }
     >
       {error && <GlassNotice tone="danger">{error}</GlassNotice>}
