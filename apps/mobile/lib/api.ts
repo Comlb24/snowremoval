@@ -1,7 +1,11 @@
 import * as SecureStore from 'expo-secure-store';
 
-/** Backend URL. The iOS simulator reaches the Mac at localhost. On a phone, set EXPO_PUBLIC_API_URL to your computer's LAN address. */
-export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:3100').replace(/\/$/, '');
+/**
+ * Backend URL. In development the iOS simulator reaches the Mac at localhost; on a phone, set EXPO_PUBLIC_API_URL
+ * to your computer's LAN address. Release builds and over-the-air updates fall back to the live site, so an update
+ * published without the variable can never point drivers at localhost.
+ */
+export const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? (__DEV__ ? 'http://localhost:3100' : 'https://app.truhomestay.ca')).replace(/\/$/, '');
 
 const TOKEN_KEY = 'snow_session';
 let token: string | null = null;
