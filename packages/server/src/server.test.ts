@@ -519,3 +519,44 @@ describe('resident contact on a property', () => {
     await expect(createProperty(admin, { ...base, clientId: ownerId, resident: { phone: '12', notifyChannel: 'sms' } })).rejects.toThrow(/valid phone/);
   });
 });
+
+describe('deleting your own account (phone app)', () => {
+  it('a client deletes their sign-in; the client and its history stay, and the office can give a new sign-in', async () => {
+    const { deleteOwnAccount } = await import('./index');
+    const clientId = await createClient(admin, { name: 'Delete Me', phone: '506-555-0192', notifyChannel: 'sms' }, { address: '3 Gone St', lat: 46.1, lng: -64.8, instructions: '', serviceMinutes: 15, active: true });
+    const id = await createClientLogin(admin, clientId, { fullName: 'Delete Me', email: 'delete.me@example.com' });
+    const me: SessionUser = { id, role: 'client' };
+    const token = await createSessionToken(id);
+    expect(await verifySession(token)).not.toBeNull();
+
+    await deleteOwnAccount(me);
+
+    expect(await verifySession(token)).toBeNull(); // the open session stops working at once
+    const [c] = await asSystem((tx) => tx.query<any>('select user_id from clients where id = $1', [clientId]));
+    expect(c.user_id).toBeNull();
+    expect(await count('select count(*)::int as n from properties where client_id = $1', [clientId])).toBe(1);
+    expect(await count(`select count(*)::int as n from communication_preferences_log where client_id = $1 and change like 'Deleted their app account%'`, [clientId])).toBe(1);
+    expect(await count(`select count(*)::int as n from auth.users where email = 'delete.me@example.com'`)).toBe(0);
+    // The same email can be used again for a new sign-in.
+    await createClientLogin(admin, clientId, { fullName: 'Delete Me', email: 'delete.me@example.com' });
+  });
+
+  it('a driver deletes their sign-in; hours and routes stay, and the office cannot turn it back on', async () => {
+    const { deleteOwnAccount, createDriver, setDriverActive } = await import('./index');
+    const id = await createDriver(admin, { fullName: 'Leaving Driver', email: 'leaving@example.com' });
+    const me: SessionUser = { id, role: 'driver' };
+    const token = await createSessionToken(id);
+
+    await deleteOwnAccount(me);
+
+    expect(await verifySession(token)).toBeNull();
+    await setDriverActive(admin, id, true);
+    const [p] = await asSystem((tx) => tx.query<any>('select active, email, full_name from profiles where id = $1', [id]));
+    expect(p).toEqual({ active: false, email: null, full_name: 'Leaving Driver' });
+  });
+
+  it('admins cannot delete their account from the phone app', async () => {
+    const { deleteOwnAccount } = await import('./index');
+    await expect(deleteOwnAccount(admin)).rejects.toThrow(/access/);
+  });
+});

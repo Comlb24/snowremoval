@@ -26,7 +26,7 @@ function describe(p: Prop): { icon: string; title: string; detail: string; tone:
 }
 
 export default function ClientHome() {
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
   const [props, setProps] = useState<Prop[] | null>(null);
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
@@ -47,7 +47,7 @@ export default function ClientHome() {
 
   return (
     <ScrollView contentContainerStyle={{ padding: 16 }} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} />}>
-      <Stack.Screen options={{ headerRight: () => <Pressable onPress={async () => { await signOut(); router.replace('/login'); }}><Text style={{ color: colors.primary, fontSize: 16 }}>Sign out</Text></Pressable> }} />
+      <Stack.Screen options={{ headerRight: () => <Pressable onPress={() => router.push('/account')} hitSlop={12} accessibilityRole="button"><Text style={{ color: colors.primary, fontSize: 16 }}>Account</Text></Pressable> }} />
       <Text style={{ fontSize: 22, fontWeight: '800', marginBottom: 12 }}>Hi {user?.fullName.split(' ')[0]}</Text>
       {error ? <Banner tone="danger">{error}</Banner> : null}
       {props?.map((p) => {

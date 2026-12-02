@@ -25,6 +25,7 @@ export default function RootLayout() {
             <Stack.Screen name="driver/route/[id]" options={{ title: 'Route' }} />
             <Stack.Screen name="driver/stop/[id]" options={{ title: 'Stop' }} />
             <Stack.Screen name="client/index" options={{ title: 'My service', headerBackVisible: false }} />
+            <Stack.Screen name="account" options={{ title: 'Account' }} />
           </Stack>
         </SyncProvider>
       </AuthProvider>

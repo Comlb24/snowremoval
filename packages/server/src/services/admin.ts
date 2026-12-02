@@ -111,7 +111,41 @@ export async function createClientLogin(user: SessionUser, clientId: string, raw
 
 export async function setDriverActive(user: SessionUser, driverId: string, active: boolean) {
   requireRole(user, 'admin');
-  await asUser(user, (tx) => tx.query(`update profiles set active = $2 where id = $1 and role = 'driver'`, [driverId, active]));
+  // A driver who deleted their own account (email removed) cannot be turned back on: the sign-in no longer exists.
+  await asUser(user, (tx) => tx.query(`update profiles set active = $2 where id = $1 and role = 'driver' and (email is not null or not $2)`, [driverId, active]));
+}
+
+/**
+ * A driver or client deletes their own app account (App Store rule 5.1.1(v)).
+ * The sign-in is removed for good: the auth email is replaced, the password is scrambled and the user is banned.
+ * The profile stays (inactive, email removed) because routes, visits, hours and pay must keep their records.
+ * A client's sign-in is unlinked from the client, so the office can give them a new one later.
+ * Every open session stops working at once, because each request checks that the profile is active.
+ */
+export async function deleteOwnAccount(user: SessionUser) {
+  requireRole(user, 'driver', 'client');
+  const gone = `deleted-${user.id}@deleted.invalid`;
+  if (config().authMode === 'supabase') {
+    const { supabaseAdmin } = await import('../adapters/supabase');
+    const { error } = await supabaseAdmin().auth.admin.updateUserById(user.id, {
+      email: gone,
+      email_confirm: true,
+      password: `${randomUUID()}${randomUUID()}`,
+      ban_duration: '876000h',
+      user_metadata: {},
+    });
+    if (error) throw new Error(`Could not delete the account: ${error.message}`);
+  }
+  await asSystem(async (tx) => {
+    if (config().authMode !== 'supabase') await tx.query('update auth.users set email = $2 where id = $1', [user.id, gone]);
+    await tx.query('update profiles set active = false, email = null where id = $1', [user.id]);
+    if (user.role === 'client') {
+      const unlinked = await tx.query<{ id: string }>('update clients set user_id = null, updated_at = now() where user_id = $1 returning id', [user.id]);
+      for (const c of unlinked) {
+        await tx.query('insert into communication_preferences_log (client_id, change) values ($1, $2)', [c.id, 'Deleted their app account in the phone app']);
+      }
+    }
+  });
 }
 
 export async function driverOptions(user: SessionUser) {

@@ -20,8 +20,8 @@ export default async function DriversPage({ searchParams }: { searchParams: Prom
             {drivers.map((d: any) => (
               <li key={d.id} className="flex flex-wrap items-center gap-3 py-3 text-sm">
                 <div className="flex-1">
-                  <div className="font-medium"><Link href={`/admin/drivers/${d.id}`} className="text-sky-800 hover:underline">{d.full_name}</Link> {!d.active && <Tag>Inactive</Tag>}</div>
-                  <div className="text-slate-500">{d.email} · last shift {dt(d.last_shift)}</div>
+                  <div className="font-medium"><Link href={`/admin/drivers/${d.id}`} className="text-sky-800 hover:underline">{d.full_name}</Link> {!d.active && <Tag>{d.email ? 'Inactive' : 'Account deleted by driver'}</Tag>}</div>
+                  <div className="text-slate-500">{d.email ?? 'No sign-in'} · last shift {dt(d.last_shift)}</div>
                   <div className="text-slate-500">
                     This pay period: <span className="font-medium tabular-nums text-slate-700">{Number(d.period_hours).toFixed(2)} h</span>
                     {' · '}{d.hourly_rate != null ? `${money(d.hourly_rate)}/h` : <Link href={`/admin/drivers/${d.id}`} className="text-amber-700 hover:underline">Set hourly rate</Link>}
@@ -32,11 +32,13 @@ export default async function DriversPage({ searchParams }: { searchParams: Prom
                 ) : (
                   <span className="text-slate-500">No route today</span>
                 )}
-                <form action={setDriverActiveAction}>
-                  <input type="hidden" name="driverId" value={d.id} />
-                  <input type="hidden" name="active" value={d.active ? 'false' : 'true'} />
-                  <button className={btn(d.active ? 'ghost' : 'secondary', 'sm')}>{d.active ? 'Deactivate' : 'Activate'}</button>
-                </form>
+                {(d.active || d.email) && (
+                  <form action={setDriverActiveAction}>
+                    <input type="hidden" name="driverId" value={d.id} />
+                    <input type="hidden" name="active" value={d.active ? 'false' : 'true'} />
+                    <button className={btn(d.active ? 'ghost' : 'secondary', 'sm')}>{d.active ? 'Deactivate' : 'Activate'}</button>
+                  </form>
+                )}
               </li>
             ))}
           </ul>

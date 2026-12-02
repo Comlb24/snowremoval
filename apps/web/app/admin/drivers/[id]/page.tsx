@@ -35,8 +35,8 @@ export default async function DriverPayPage({ params, searchParams }: { params: 
           <span className="flex flex-wrap items-center gap-2">
             <Link href="/admin/drivers" className="text-sky-700">← Drivers</Link>
             <span>·</span>
-            <span>{driver.email}</span>
-            {!driver.active && <Tag>Inactive</Tag>}
+            <span>{driver.email ?? 'No sign-in'}</span>
+            {!driver.active && <Tag>{driver.email ? 'Inactive' : 'Account deleted by driver'}</Tag>}
           </span>
         }
       />
