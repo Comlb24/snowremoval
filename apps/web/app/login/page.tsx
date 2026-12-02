@@ -15,7 +15,15 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   const dev = devLoginEnabled();
   const users = dev ? await listDevUsers() : [];
   return (
-    <AuthShell title="Welcome back" subtitle="Sign in to see your routes, visits and updates.">
+    <AuthShell
+      title="Welcome back"
+      subtitle="Sign in to see your routes, visits and updates."
+      footer={
+        <Link href="/privacy" className={glassLink}>
+          Privacy Policy
+        </Link>
+      }
+    >
       {error && <GlassNotice tone="danger">{error}</GlassNotice>}
       {reset && <GlassNotice tone="success">Your password is updated. Sign in with the new one.</GlassNotice>}
 

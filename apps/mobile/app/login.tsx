@@ -82,6 +82,9 @@ export default function Login() {
               <BigButton title="Let’s go" loading={busy === 'pw'} onPress={() => go(() => signInPassword(email, password), 'pw')} />
             </Card>
           )}
+          <Pressable onPress={() => Linking.openURL(`${API_URL}/privacy`)} accessibilityRole="link" hitSlop={10} style={{ alignSelf: 'center', marginTop: 14 }}>
+            <Text style={{ color: '#e0f2fe', fontSize: 15, textDecorationLine: 'underline' }}>Privacy Policy</Text>
+          </Pressable>
         </View>
       </KeyboardAvoidingView>
     </View>
