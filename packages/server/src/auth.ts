@@ -67,12 +67,66 @@ export async function devLogin(userId: string): Promise<string> {
   return createSessionToken(userId);
 }
 
-/** Supabase Auth sign-in (email + password), then our own session token. */
-export async function supabasePasswordLogin(email: string, password: string): Promise<string> {
+/** Too many wrong passwords recently. Answered with HTTP 429. */
+export class TooManyAttemptsError extends AuthError {
+  status = 429;
+}
+
+/**
+ * Limits on wrong passwords (password-guessing protection):
+ * - one account (email): 20 wrong passwords within 1 hour, from anywhere;
+ * - one network address: 30 wrong passwords within 15 minutes, for any emails.
+ * A correct password clears that email's count. The same message is shown whether or not the email has an account.
+ */
+export const LOGIN_LIMITS = { perEmail: 20, emailWindowMinutes: 60, perIp: 30, ipWindowMinutes: 15 } as const;
+
+async function assertNotLimited(email: string, ip: string | null) {
+  const [r] = await asSystem((tx) =>
+    tx.query<{ by_email: number; by_ip: number; email_until: Date | null; ip_until: Date | null }>(
+      `select count(*) filter (where email = $1 and created_at > now() - make_interval(mins => $3::int))::int as by_email,
+              count(*) filter (where ip = $2::text and created_at > now() - make_interval(mins => $4::int))::int as by_ip,
+              min(created_at) filter (where email = $1 and created_at > now() - make_interval(mins => $3::int)) + make_interval(mins => $3::int) as email_until,
+              min(created_at) filter (where ip = $2::text and created_at > now() - make_interval(mins => $4::int)) + make_interval(mins => $4::int) as ip_until
+         from login_attempts where email = $1 or ip = $2::text`,
+      [email, ip, LOGIN_LIMITS.emailWindowMinutes, LOGIN_LIMITS.ipWindowMinutes],
+    ),
+  );
+  const until = [r.by_email >= LOGIN_LIMITS.perEmail ? r.email_until : null, r.by_ip >= LOGIN_LIMITS.perIp ? r.ip_until : null]
+    .filter((d): d is Date => !!d)
+    .map((d) => new Date(d).getTime());
+  if (!until.length) return;
+  const minutes = Math.max(1, Math.ceil((Math.max(...until) - Date.now()) / 60000));
+  throw new TooManyAttemptsError(`Too many sign-in attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`);
+}
+
+async function recordFailedLogin(email: string, ip: string | null) {
+  await asSystem(async (tx) => {
+    await tx.query('insert into login_attempts (email, ip) values ($1, $2)', [email, ip]);
+    await tx.query(`delete from login_attempts where created_at < now() - interval '1 day'`);
+  });
+}
+
+/**
+ * Run a password check under the sign-in limits. `check` returns the user id, or null for a wrong password.
+ * Blocked attempts never reach `check`, so a guesser learns nothing while blocked.
+ */
+export async function checkPasswordWithLimits(rawEmail: string, ip: string | null, check: (email: string) => Promise<string | null>): Promise<string> {
+  const email = rawEmail.trim().toLowerCase();
+  await assertNotLimited(email, ip);
+  const userId = await check(email);
+  if (!userId) {
+    await recordFailedLogin(email, ip);
+    throw new AuthError('Email or password is not correct');
+  }
+  await asSystem((tx) => tx.query('delete from login_attempts where email = $1', [email]));
+  return userId;
+}
+
+/** Supabase Auth sign-in (email + password), then our own session token. `ip` is the caller's network address, if known. */
+export async function supabasePasswordLogin(rawEmail: string, password: string, ip: string | null = null): Promise<string> {
   if (config().authMode !== 'supabase' || !config().supabase) throw new AuthError('Supabase sign-in is not configured');
   const { supabaseSignIn } = await import('./adapters/supabase');
-  const userId = await supabaseSignIn(email.trim().toLowerCase(), password);
-  if (!userId) throw new AuthError('Email or password is not correct');
+  const userId = await checkPasswordWithLimits(rawEmail, ip, (email) => supabaseSignIn(email, password));
   const rows = await asSystem((tx) => tx.query('select id from profiles where id = $1 and active', [userId]));
   if (!rows.length) throw new ForbiddenError('This account has no access yet. Ask the admin.');
   return createSessionToken(userId);

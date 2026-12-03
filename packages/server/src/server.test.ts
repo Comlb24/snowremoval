@@ -560,3 +560,53 @@ describe('deleting your own account (phone app)', () => {
     await expect(deleteOwnAccount(admin)).rejects.toThrow(/access/);
   });
 });
+
+describe('sign-in limits (password guessing)', () => {
+  const ok = async () => 'user-1';
+  const wrong = async () => null;
+
+  it('blocks an account after 20 wrong passwords, with the same message for unknown emails', async () => {
+    const { checkPasswordWithLimits } = await import('./index');
+    for (let i = 0; i < 20; i++) {
+      await expect(checkPasswordWithLimits('Guess.Me@Example.com', `10.0.0.${i}`, wrong)).rejects.toThrow('Email or password is not correct');
+    }
+    // 21st try, even with the right password and from a new address: blocked, and the password is never checked.
+    let checked = false;
+    const e = await checkPasswordWithLimits('guess.me@example.com', '10.9.9.9', async () => { checked = true; return 'user-1'; }).catch((x) => x);
+    expect(e.status).toBe(429);
+    expect(e.message).toMatch(/Too many sign-in attempts\. Try again in 60 minutes\./);
+    expect(checked).toBe(false);
+    // Another account is not affected.
+    await expect(checkPasswordWithLimits('someone.else@example.com', '10.9.9.9', ok)).resolves.toBe('user-1');
+  });
+
+  it('unblocks when old failures are more than an hour old', async () => {
+    const { checkPasswordWithLimits } = await import('./index');
+    await asSystem((tx) => tx.query(`update login_attempts set created_at = now() - interval '61 minutes' where email = 'guess.me@example.com'`));
+    await expect(checkPasswordWithLimits('guess.me@example.com', '10.9.9.9', ok)).resolves.toBe('user-1');
+  });
+
+  it('a correct password clears the count, so 19 mistakes never add up', async () => {
+    const { checkPasswordWithLimits } = await import('./index');
+    for (let i = 0; i < 19; i++) await checkPasswordWithLimits('typo@example.com', '10.1.1.1', wrong).catch(() => {});
+    await checkPasswordWithLimits('typo@example.com', '10.1.1.1', ok);
+    expect(await count(`select count(*)::int as n from login_attempts where email = 'typo@example.com'`)).toBe(0);
+    for (let i = 0; i < 19; i++) await checkPasswordWithLimits('typo@example.com', '10.1.1.1', wrong).catch(() => {});
+    await expect(checkPasswordWithLimits('typo@example.com', '10.1.1.1', ok)).resolves.toBe('user-1');
+  });
+
+  it('blocks one network address after 30 wrong passwords across many emails', async () => {
+    const { checkPasswordWithLimits } = await import('./index');
+    for (let i = 0; i < 30; i++) await checkPasswordWithLimits(`spray${i}@example.com`, '203.0.113.7', wrong).catch(() => {});
+    const e = await checkPasswordWithLimits('fresh@example.com', '203.0.113.7', ok).catch((x) => x);
+    expect(e.status).toBe(429);
+    expect(e.message).toMatch(/Try again in 15 minutes/);
+    // A different network can still sign in to that account.
+    await expect(checkPasswordWithLimits('fresh@example.com', '198.51.100.1', ok)).resolves.toBe('user-1');
+  });
+
+  it('no user role can read the attempts table', async () => {
+    await expect(asUser(jane, (tx) => tx.query('select * from login_attempts'))).rejects.toThrow(/permission denied/);
+    await expect(asAnon((tx) => tx.query('select * from login_attempts'))).rejects.toThrow(/permission denied/);
+  });
+});

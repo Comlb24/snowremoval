@@ -16,6 +16,13 @@ export async function currentUser(): Promise<CurrentUser | null> {
   return verifySession(token);
 }
 
+/** Caller's network address, used only to limit wrong sign-in attempts. Vercel sets these headers and overwrites client values. */
+export async function clientIp(): Promise<string | null> {
+  const h = await headers();
+  const ip = h.get('x-real-ip') ?? h.get('x-forwarded-for')?.split(',')[0];
+  return ip?.trim().slice(0, 64) || null;
+}
+
 export async function requirePageRole(...roles: SessionUser['role'][]): Promise<CurrentUser> {
   const u = await currentUser();
   if (!u) redirect('/login');

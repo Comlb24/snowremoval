@@ -2,7 +2,7 @@
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { devLogin, supabasePasswordLogin, verifySession, config, requestPasswordReset, completePasswordReset } from '@snow/server';
-import { SESSION_COOKIE, homeFor } from '@/lib/session';
+import { SESSION_COOKIE, clientIp, homeFor } from '@/lib/session';
 import { COMING_SOON } from '@/lib/features';
 
 async function setSession(token: string) {
@@ -30,7 +30,7 @@ export async function devLoginAction(form: FormData) {
 export async function passwordLoginAction(form: FormData) {
   let token: string;
   try {
-    token = await supabasePasswordLogin(String(form.get('email')), String(form.get('password')));
+    token = await supabasePasswordLogin(String(form.get('email')), String(form.get('password')), await clientIp());
   } catch (e: any) {
     const msg = config().authMode === 'dev' ? 'Email sign-in is not set up yet. Use a demo account below.' : e.message;
     redirect(`/login?error=${encodeURIComponent(msg)}`);

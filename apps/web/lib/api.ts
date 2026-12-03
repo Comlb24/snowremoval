@@ -1,7 +1,7 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
-import { AuthError, ForbiddenError, log, requireRole, type SessionUser } from '@snow/server';
+import { AuthError, ForbiddenError, TooManyAttemptsError, log, requireRole, type SessionUser } from '@snow/server';
 import { currentUser, type CurrentUser } from './session';
 
 /** Wrap an API handler: resolves the user, enforces roles, and turns errors into clean JSON. */
@@ -19,6 +19,7 @@ export function api<T>(roles: SessionUser['role'][] | null, fn: (user: CurrentUs
 }
 
 export function errorResponse(e: unknown) {
+  if (e instanceof TooManyAttemptsError) return NextResponse.json({ error: e.message }, { status: 429 });
   if (e instanceof AuthError) return NextResponse.json({ error: e.message }, { status: 401 });
   if (e instanceof ForbiddenError) return NextResponse.json({ error: e.message }, { status: 403 });
   if (e instanceof ZodError) return NextResponse.json({ error: e.issues.map((i) => i.message).join('; ') }, { status: 400 });
