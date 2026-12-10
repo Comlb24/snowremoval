@@ -57,6 +57,8 @@ const optionalPhone = z
   .transform((v) => (v ? v : undefined))
   .pipe(phoneSchema.optional());
 
+export const MAX_RESIDENTS = 10;
+
 /** Person living at a property who gets the service updates instead of the owner. */
 export const residentInputSchema = z
   .object({
@@ -84,8 +86,8 @@ export const propertyInputSchema = z.object({
   /** Admin-only fields. Stored apart from the property so drivers and clients never read them. */
   quotedAmount: z.preprocess((v) => (v === '' || v === undefined ? null : v), moneySchema.nullable()).default(null),
   officeNotes: z.string().trim().max(2000).default(''),
-  /** Null removes the resident (updates go to the owner). Left out: the resident stays as it is. */
-  resident: residentInputSchema.nullable().optional(),
+  /** Everyone living there who gets the updates (up to 10). An empty list removes them all (updates go to the owner). Left out: the residents stay as they are. */
+  residents: z.array(residentInputSchema).max(MAX_RESIDENTS, `A property can have at most ${MAX_RESIDENTS} residents`).optional(),
 });
 export type PropertyInput = z.infer<typeof propertyInputSchema>;
 export type PropertyFormInput = z.input<typeof propertyInputSchema>;

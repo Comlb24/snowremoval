@@ -16,6 +16,7 @@ export interface PlannerStop {
   /** Phone or email the message goes to. When given, a waiting message to another address is replaced. */
   to?: string | null;
 }
+// A stop with several recipients (residents) appears once per recipient, each with its own `to`.
 
 export interface ExistingNotification {
   id: string;
@@ -39,6 +40,8 @@ export interface PlannedNotification {
   /** True when the normal send time already passed (late publish) or this is an update. */
   immediate: boolean;
   dedupeKey: string;
+  /** Who it is for (the stop's recipient address), when the caller gave one. */
+  to?: string | null;
 }
 
 export interface PlannerResult {
@@ -56,6 +59,9 @@ export interface PlannerInput {
   maxUpdates?: number;
   minGapMinutes?: number;
 }
+
+/** Keeps each recipient's message separate. Empty for a single recipient with no address, as before. */
+const recipientSuffix = (s: PlannerStop) => (s.to ? `:${s.to}` : '');
 
 const IN_FLIGHT: NotificationStatus[] = ['sending', 'sent', 'delivered'];
 
@@ -79,8 +85,27 @@ export function planNotifications(input: PlannerInput): PlannerResult {
     }
   }
 
+  // Waiting messages to someone who is no longer a recipient of the stop are replaced.
+  const addressesByStop = new Map<string, Set<string> | null>();
+  for (const s of input.stops) {
+    const known = addressesByStop.get(s.stopId);
+    if (known === null) continue;
+    if (!s.to) addressesByStop.set(s.stopId, null); // address unknown: leave the stop to the main loop
+    else (known ?? addressesByStop.set(s.stopId, new Set()).get(s.stopId)!).add(s.to);
+  }
+  const orphaned = new Set<string>();
+  for (const n of input.existing) {
+    const addresses = n.stopId ? addressesByStop.get(n.stopId) : undefined;
+    if (n.kind !== 'manual' && n.status === 'scheduled' && addresses && n.to !== undefined && n.to !== null && !addresses.has(n.to)) {
+      orphaned.add(n.id);
+      result.cancel.push({ id: n.id, reason: 'Contact method changed' });
+    }
+  }
+
   for (const stop of input.stops) {
-    const mine = input.existing.filter((n) => n.stopId === stop.stopId && n.kind !== 'manual');
+    const mine = input.existing.filter(
+      (n) => n.stopId === stop.stopId && n.kind !== 'manual' && !orphaned.has(n.id) && (!stop.to || n.to === undefined || n.to === null || n.to === stop.to),
+    );
     const pending = mine.filter((n) => n.status === 'scheduled');
     const cancelAll = (reason: string) => pending.forEach((n) => result.cancel.push({ id: n.id, reason }));
 
@@ -103,8 +128,8 @@ export function planNotifications(input: PlannerInput): PlannerResult {
       const late = notifyAt.getTime() <= now.getTime();
       desired = {
         stopId: stop.stopId, kind: 'initial', channel: stop.channel, window,
-        scheduledAt: late ? now : notifyAt, immediate: late,
-        dedupeKey: `${stop.stopId}:initial:${window.start}`,
+        scheduledAt: late ? now : notifyAt, immediate: late, to: stop.to,
+        dedupeKey: `${stop.stopId}:initial:${window.start}${recipientSuffix(stop)}`,
       };
     } else {
       const inside = arrival.getTime() >= Date.parse(last.windowStart!) && arrival.getTime() <= Date.parse(last.windowEnd!);
@@ -117,8 +142,8 @@ export function planNotifications(input: PlannerInput): PlannerResult {
           const at = earliest > now ? earliest : now;
           desired = {
             stopId: stop.stopId, kind: 'update', channel: stop.channel, window,
-            scheduledAt: at, immediate: true,
-            dedupeKey: `${stop.stopId}:update:${communicated.length}:${window.start}`,
+            scheduledAt: at, immediate: true, to: stop.to,
+            dedupeKey: `${stop.stopId}:update:${communicated.length}:${window.start}${recipientSuffix(stop)}`,
           };
         }
       }

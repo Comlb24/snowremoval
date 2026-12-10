@@ -5,7 +5,7 @@ import { config } from '../env';
 import { getMessenger } from '../adapters/messaging';
 import { requireRole } from '../auth';
 import { log } from '../log';
-import { contactFor, recomputeRoute, RECIPIENT_COLUMNS } from './schedule';
+import { contactFor, recomputeRoute, recipientsOf, FIRST_RESIDENT_JOIN, RECIPIENT_COLUMNS } from './schedule';
 import { purgeOldTravelTimes } from './travel';
 
 const MAX_ATTEMPTS = 3;
@@ -154,7 +154,7 @@ export async function sendManualMessage(user: SessionUser, raw: ManualMessageInp
           // Route messages are about the property, so they go to the resident when there is one.
           `select c.id as client_id, c.opted_out, c.internal, ${RECIPIENT_COLUMNS}, s.route_id, s.property_id, s.id as stop_id
              from route_stops s join properties p on p.id = s.property_id join clients c on c.id = p.client_id
-             left join client_contacts cc on cc.client_id = c.id left join property_residents pr on pr.property_id = p.id
+             left join client_contacts cc on cc.client_id = c.id ${FIRST_RESIDENT_JOIN}
             where s.route_id = $1 and s.status <> 'removed'`,
           [input.target.routeId],
         ),
@@ -164,33 +164,35 @@ export async function sendManualMessage(user: SessionUser, raw: ManualMessageInp
   const skipped: string[] = [];
   await asUser(user, async (tx) => {
     for (const t of targets) {
-      const to = contactFor(t);
-      if (t.opted_out || t.internal || !to) {
-        skipped.push(t.client_id);
-        continue;
+      // A property with several residents: every resident gets the message, each by their own method.
+      for (const r of recipientsOf({ recipients: t.recipients, notify_channel: t.notify_channel, phone: t.phone, email: t.email, recipient_name: t.recipient_name ?? '' })) {
+        if (t.opted_out || t.internal || !r.to) {
+          skipped.push(t.client_id);
+          continue;
+        }
+        const messenger = getMessenger(r.channel);
+        await tx.query(
+          `insert into notifications (client_id, property_id, route_id, route_stop_id, kind, channel, to_address, body, subject, scheduled_at, status, simulated, provider, created_by)
+           values ($1, $2, $3, $4, 'manual', $5, $6, $7, $8, now(), 'scheduled', $9, $10, $11)`,
+          [t.client_id, t.property_id, t.route_id, t.stop_id, r.channel, r.to, input.body, r.channel === 'email' ? manualEmailSubject(config().businessName) : null, messenger.simulated, messenger.name, user.id],
+        );
+        queued++;
       }
-      const messenger = getMessenger(t.notify_channel);
-      await tx.query(
-        `insert into notifications (client_id, property_id, route_id, route_stop_id, kind, channel, to_address, body, subject, scheduled_at, status, simulated, provider, created_by)
-         values ($1, $2, $3, $4, 'manual', $5, $6, $7, $8, now(), 'scheduled', $9, $10, $11)`,
-        [t.client_id, t.property_id, t.route_id, t.stop_id, t.notify_channel, to, input.body, t.notify_channel === 'email' ? manualEmailSubject(config().businessName) : null, messenger.simulated, messenger.name, user.id],
-      );
-      queued++;
     }
   });
   const result = await sendDueNotifications(new Date());
   return { queued, skippedOptedOut: skipped.length, ...result };
 }
 
-/** Dedupe key for a stop's "On my way" message: one per stop, so a double tap never texts twice. */
-export const onMyWayKey = (stopId: string) => `on_my_way:${stopId}`;
+/** Dedupe key for one recipient's "On my way" message: one per stop and address, so a double tap never texts twice. */
+export const onMyWayKey = (stopId: string, to: string) => `on_my_way:${stopId}:${to}`;
 
 export type OnMyWayResult =
   | { result: 'sent' | 'already_sent'; at: string }
   | { result: 'failed'; error: string }
   | { result: 'opted_out' | 'no_contact' | 'not_applicable' };
 
-/** Driver: tell the client (or the property's resident) that the driver is on the way. Sent at once, once per stop. */
+/** Driver: tell the client (or every resident of the property) that the driver is on the way. Sent at once, once per stop. */
 export async function sendOnMyWay(user: SessionUser, rawStopId: string): Promise<OnMyWayResult> {
   requireRole(user, 'driver');
   const stopId = z.uuid().parse(rawStopId);
@@ -198,23 +200,23 @@ export async function sendOnMyWay(user: SessionUser, rawStopId: string): Promise
   const [stop] = await asUser(user, (tx) => tx.query<{ status: string }>('select status from app.assert_driver_stop($1)', [stopId]));
   if (['completed', 'blocked', 'removed'].includes(stop.status)) throw new Error('This stop is already finished');
 
-  const existing = async () => {
-    const [n] = await asSystem((tx) =>
+  // Everything already sent (or tried) for this stop, from any recipient. Older rows used one key per stop.
+  const existing = async () =>
+    asSystem((tx) =>
       tx.query<{ status: string; at: Date; error: string | null }>(
-        `select status, coalesce(sent_at, created_at) as at, error from notifications where dedupe_key = $1 and status <> 'cancelled' order by created_at desc limit 1`,
-        [onMyWayKey(stopId)],
+        `select status, coalesce(sent_at, created_at) as at, error from notifications
+          where (dedupe_key = $1 or dedupe_key like $2) and status <> 'cancelled' order by created_at desc`,
+        [`on_my_way:${stopId}`, `on_my_way:${stopId}:%`],
       ),
     );
-    return n;
-  };
   const prev = await existing();
-  if (prev) return { result: 'already_sent', at: new Date(prev.at).toISOString() };
+  if (prev.length) return { result: 'already_sent', at: new Date(prev[0].at).toISOString() };
 
   const [t] = await asSystem((tx) =>
     tx.query<any>(
       `select c.id as client_id, c.opted_out, c.internal, p.address, s.route_id, s.property_id, ${RECIPIENT_COLUMNS}
          from route_stops s join properties p on p.id = s.property_id join clients c on c.id = p.client_id
-         left join client_contacts cc on cc.client_id = c.id left join property_residents pr on pr.property_id = p.id
+         left join client_contacts cc on cc.client_id = c.id ${FIRST_RESIDENT_JOIN}
         where s.id = $1`,
       [stopId],
     ),
@@ -222,26 +224,31 @@ export async function sendOnMyWay(user: SessionUser, rawStopId: string): Promise
   // Mailboxes (internal owner): there is nobody to tell.
   if (t.internal) return { result: 'not_applicable' };
   if (t.opted_out) return { result: 'opted_out' };
-  const to = contactFor(t);
-  if (!to) return { result: 'no_contact' };
+  const recipients = recipientsOf(t).filter((r) => r.to);
+  if (!recipients.length) return { result: 'no_contact' };
 
-  const msg = onMyWayMessage({ name: t.recipient_name, address: t.address, businessName: config().businessName }, t.notify_channel);
-  const messenger = getMessenger(t.notify_channel);
-  const inserted = await asSystem((tx) =>
-    tx.query<{ id: string }>(
-      `insert into notifications (client_id, property_id, route_id, route_stop_id, kind, channel, to_address, body, subject, scheduled_at, status, simulated, provider, dedupe_key, created_by)
-       values ($1, $2, $3, $4, 'manual', $5, $6, $7, $8, now(), 'scheduled', $9, $10, $11, $12)
-       on conflict (dedupe_key) where dedupe_key is not null and status <> 'cancelled' do nothing
-       returning id`,
-      [t.client_id, t.property_id, t.route_id, stopId, t.notify_channel, to, msg.body, msg.subject, messenger.simulated, messenger.name, onMyWayKey(stopId), user.id],
-    ),
-  );
-  if (inserted.length) await sendDueNotifications(new Date());
+  let inserted = 0;
+  for (const r of recipients) {
+    const msg = onMyWayMessage({ name: r.name, address: t.address, businessName: config().businessName }, r.channel);
+    const messenger = getMessenger(r.channel);
+    const rows = await asSystem((tx) =>
+      tx.query<{ id: string }>(
+        `insert into notifications (client_id, property_id, route_id, route_stop_id, kind, channel, to_address, body, subject, scheduled_at, status, simulated, provider, dedupe_key, created_by)
+         values ($1, $2, $3, $4, 'manual', $5, $6, $7, $8, now(), 'scheduled', $9, $10, $11, $12)
+         on conflict (dedupe_key) where dedupe_key is not null and status <> 'cancelled' do nothing
+         returning id`,
+        [t.client_id, t.property_id, t.route_id, stopId, r.channel, r.to, msg.body, msg.subject, messenger.simulated, messenger.name, onMyWayKey(stopId, r.to!), user.id],
+      ),
+    );
+    inserted += rows.length;
+  }
+  if (inserted) await sendDueNotifications(new Date());
   const now = await existing();
-  if (!now) return { result: 'failed', error: 'The message was not sent' };
-  if (!inserted.length) return { result: 'already_sent', at: new Date(now.at).toISOString() };
-  if (now.status === 'failed') return { result: 'failed', error: now.error ?? 'The message could not be sent' };
-  return { result: 'sent', at: new Date(now.at).toISOString() };
+  if (!now.length) return { result: 'failed', error: 'The message was not sent' };
+  if (!inserted) return { result: 'already_sent', at: new Date(now[0].at).toISOString() };
+  // It counts as failed only when nobody got it.
+  if (now.every((n) => n.status === 'failed')) return { result: 'failed', error: now[0].error ?? 'The message could not be sent' };
+  return { result: 'sent', at: new Date(now[0].at).toISOString() };
 }
 
 export interface CommunicationFilter {

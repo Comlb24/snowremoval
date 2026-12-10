@@ -29,6 +29,30 @@ export interface StopRow {
   /** Who the message is for: the resident when the property has one, otherwise the owner. */
   recipient_name: string;
   to_resident: boolean;
+  /** Everyone who gets this stop's messages: all residents, or the owner. The fields above describe the first one. */
+  recipients: Recipient[];
+}
+
+export interface Recipient {
+  channel: Channel;
+  phone: string | null;
+  email: string | null;
+  name: string;
+}
+
+/** The people a stop's messages go to, one entry per distinct phone or email (two residents sharing a number get one message). */
+export function recipientsOf(s: { recipients?: Recipient[]; notify_channel: Channel; phone: string | null; email: string | null; recipient_name: string }): (Recipient & { to: string | null })[] {
+  const all = s.recipients?.length ? s.recipients : [{ channel: s.notify_channel, phone: s.phone, email: s.email, name: s.recipient_name }];
+  const seen = new Set<string>();
+  const out: (Recipient & { to: string | null })[] = [];
+  for (const r of all) {
+    const to = contactFor({ notify_channel: r.channel, phone: r.phone, email: r.email });
+    const key = to ? `${r.channel === 'email' ? 'e' : 'p'}:${to.toLowerCase()}` : null;
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    out.push({ ...r, to });
+  }
+  return out;
 }
 
 /** Where this client's updates go: their email for the email channel, otherwise their phone. */
@@ -44,15 +68,23 @@ export interface RouteRow {
   shift_started_at: Date | null;
 }
 
+/** Join for the first resident of property p (the one the plain recipient columns describe). */
+export const FIRST_RESIDENT_JOIN = `left join lateral (select r.* from property_residents r where r.property_id = p.id order by r.position, r.created_at limit 1) pr on true`;
+
 /**
- * Who gets a property's service updates. A resident, when set, replaces the owner's channel and contact.
- * Needs the joins: clients c, client_contacts cc, property_residents pr.
+ * Who gets a property's service updates. Residents, when there are any, replace the owner's channel and contact.
+ * Needs the joins: properties p, clients c, client_contacts cc, and FIRST_RESIDENT_JOIN (pr).
+ * The plain columns describe the first recipient; `recipients` lists everyone.
  */
-export const RECIPIENT_COLUMNS = `(pr.property_id is not null) as to_resident,
-            case when pr.property_id is not null then pr.notify_channel else c.notify_channel end as notify_channel,
-            case when pr.property_id is not null then pr.phone else cc.phone end as phone,
-            case when pr.property_id is not null then pr.email else cc.email end as email,
-            case when pr.property_id is not null then coalesce(nullif(pr.name, ''), 'there') else c.name end as recipient_name`;
+export const RECIPIENT_COLUMNS = `(pr.id is not null) as to_resident,
+            coalesce(
+              (select jsonb_agg(jsonb_build_object('channel', r.notify_channel, 'phone', r.phone, 'email', r.email, 'name', coalesce(nullif(r.name, ''), 'there')) order by r.position, r.created_at)
+                 from property_residents r where r.property_id = p.id),
+              jsonb_build_array(jsonb_build_object('channel', c.notify_channel, 'phone', cc.phone, 'email', cc.email, 'name', c.name))) as recipients,
+            case when pr.id is not null then pr.notify_channel else c.notify_channel end as notify_channel,
+            case when pr.id is not null then pr.phone else cc.phone end as phone,
+            case when pr.id is not null then pr.email else cc.email end as email,
+            case when pr.id is not null then coalesce(nullif(pr.name, ''), 'there') else c.name end as recipient_name`;
 
 export async function loadRouteForSchedule(tx: Tx, routeId: string, lock = false) {
   const [route] = await tx.query<RouteRow>(
@@ -69,7 +101,7 @@ export async function loadRouteForSchedule(tx: Tx, routeId: string, lock = false
        join properties p on p.id = s.property_id
        join clients c on c.id = p.client_id
        left join client_contacts cc on cc.client_id = c.id
-       left join property_residents pr on pr.property_id = p.id
+       ${FIRST_RESIDENT_JOIN}
       where s.route_id = $1 order by s.position`,
     [routeId],
   );
@@ -105,15 +137,18 @@ async function loadExisting(tx: Tx, routeId: string): Promise<ExistingNotificati
   }));
 }
 
+/** One planner entry per recipient, so every resident gets their own messages. */
 function plannerStops(stops: StopRow[], est: StopEstimate[]) {
-  return stops.map((s, i) => ({
-    stopId: s.id,
-    status: s.status,
-    estimate: est[i],
-    eligible: !s.opted_out && !s.internal && s.property_active && !!contactFor(s),
-    channel: s.notify_channel,
-    to: contactFor(s),
-  }));
+  return stops.flatMap((s, i) =>
+    recipientsOf(s).map((r) => ({
+      stopId: s.id,
+      status: s.status,
+      estimate: est[i],
+      eligible: !s.opted_out && !s.internal && s.property_active && !!r.to,
+      channel: r.channel,
+      to: r.to,
+    })),
+  );
 }
 
 export function renderMessage(kind: 'initial' | 'update', channel: Channel, stop: Pick<StopRow, 'recipient_name' | 'address'>, window: { start: string; end: string }): { body: string; subject: string | null } {
@@ -146,15 +181,16 @@ export async function recomputeRoute(tx: Tx, routeId: string, now = new Date()) 
   let created = 0;
   for (const p of plan.create) {
     const stop = stops.find((s) => s.id === p.stopId)!;
+    const who = recipientsOf(stop).find((r) => r.to === p.to) ?? recipientsOf(stop)[0];
     const messenger = getMessenger(p.channel);
-    const msg = renderMessage(p.kind, p.channel, stop, p.window);
+    const msg = renderMessage(p.kind, p.channel, { ...stop, recipient_name: who.name }, p.window);
     const rows = await tx.query(
       `insert into notifications (client_id, property_id, route_id, route_stop_id, kind, channel, to_address, body, subject, window_start, window_end,
                                   scheduled_at, status, simulated, provider, dedupe_key)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'scheduled', $13, $14, $15)
        on conflict (dedupe_key) where dedupe_key is not null and status <> 'cancelled' do nothing
        returning id`,
-      [stop.client_id, stop.property_id, routeId, stop.id, p.kind, p.channel, contactFor(stop), msg.body, msg.subject,
+      [stop.client_id, stop.property_id, routeId, stop.id, p.kind, p.channel, p.to, msg.body, msg.subject,
        p.window.start, p.window.end, p.scheduledAt.toISOString(), messenger.simulated, messenger.name, p.dedupeKey],
     );
     created += rows.length;
@@ -192,7 +228,8 @@ export async function previewNotifications(tx: Tx, routeId: string, now = new Da
     clientName: s.client_name,
     channel: s.notify_channel,
     toResident: s.to_resident,
-    eligible: !s.opted_out && !s.internal && s.property_active && !!contactFor(s),
+    recipientCount: recipientsOf(s).filter((r) => r.to).length,
+    eligible: !s.opted_out && !s.internal && s.property_active && recipientsOf(s).some((r) => r.to),
     optedOut: s.opted_out,
     status: s.status,
     arrival: est[i].arrival?.toISOString() ?? null,

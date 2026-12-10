@@ -86,10 +86,10 @@ export async function savePropertyAction(f: FormData) {
       clientId: str(f, 'clientId'), address: str(f, 'address'), lat: loc.lat, lng: loc.lng,
       instructions: str(f, 'instructions'), serviceMinutes: Number(str(f, 'serviceMinutes') || 15), active: f.get('active') !== 'off',
       equipment: f.getAll('equipment').map(String), quotedAmount: str(f, 'quotedAmount'), officeNotes: str(f, 'officeNotes'),
-      // All resident fields empty: no resident, updates go to the owner.
-      resident: str(f, 'residentName') || str(f, 'residentPhone') || str(f, 'residentEmail')
-        ? { name: str(f, 'residentName'), phone: str(f, 'residentPhone'), email: str(f, 'residentEmail'), notifyChannel: str(f, 'residentChannel') || 'sms' }
-        : null,
+      // A resident block with every field empty is ignored. No residents at all: updates go to the owner.
+      residents: f.getAll('residentKey').map(String).map((k) => ({
+        name: str(f, `residentName-${k}`), phone: str(f, `residentPhone-${k}`), email: str(f, `residentEmail-${k}`), notifyChannel: str(f, `residentChannel-${k}`) || 'sms',
+      })).filter((r) => r.name || r.phone || r.email),
     };
     if (propertyId) await S.updateProperty(user, propertyId, data, unchanged ? undefined : loc.source);
     else propertyId = await S.createProperty(user, data, loc.source);

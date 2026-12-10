@@ -4,7 +4,7 @@ import { asSystem, asUser, type SessionUser, type Tx } from '../db';
 import { config } from '../env';
 import { requireRole } from '../auth';
 import { getRouting } from '../adapters/routing';
-import { recomputeRoute, previewNotifications } from './schedule';
+import { recomputeRoute, previewNotifications, FIRST_RESIDENT_JOIN } from './schedule';
 import { travelMatrix, useRealLegs } from './travel';
 
 const ids = (v: string[]) => JSON.stringify(v);
@@ -316,11 +316,11 @@ export async function getRouteDetail(user: SessionUser, routeId: string) {
     if (!route) return null;
     const stops = await tx.query<any>(
       `select s.*, p.address, p.instructions, p.equipment, p.location_source, p.kind, p.site_id, p.extra, c.id as client_id, c.name as client_name, c.opted_out,
-              (pr.property_id is not null) as to_resident, coalesce(pr.notify_channel, c.notify_channel) as notify_channel,
+              (pr.id is not null) as to_resident, (select count(*)::int from property_residents x where x.property_id = p.id) as resident_count, coalesce(pr.notify_channel, c.notify_channel) as notify_channel,
               v.note, v.block_reason, v.photo_count, v.completed_at, v.blocked_at,
               (select n.status from notifications n where n.route_stop_id = s.id and n.kind <> 'manual' and n.status <> 'cancelled' order by n.created_at desc limit 1) as last_notification_status
          from route_stops s join properties p on p.id = s.property_id join clients c on c.id = p.client_id
-         left join property_residents pr on pr.property_id = p.id
+         ${FIRST_RESIDENT_JOIN}
          left join visits v on v.route_stop_id = s.id
         where s.route_id = $1 order by s.position`,
       [routeId],

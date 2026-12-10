@@ -50,7 +50,7 @@ export default async function PropertiesPage({ searchParams }: { searchParams: P
                     </td>
                     <td className="py-2 pr-4">
                       <Link href={`/admin/clients/${p.client_id}`} className="hover:underline">{p.client_name}</Link>
-                      {p.has_resident && <div className="text-xs text-slate-500">Updates to resident{p.resident_name ? `: ${p.resident_name}` : ''}</div>}
+                      {p.has_resident && <div className="text-xs text-slate-500">{p.residents.length > 1 ? `Updates to ${p.residents.length} residents` : `Updates to resident${p.residents[0]?.name ? `: ${p.residents[0].name}` : ''}`}</div>}
                     </td>
                     <td className="py-2 pr-4">{equipmentText(p.equipment) || <span className="text-slate-400">Not set</span>}</td>
                     <td className="py-2 pr-4 text-right tabular-nums">{money(p.quoted_amount)}</td>

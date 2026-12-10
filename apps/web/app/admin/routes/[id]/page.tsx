@@ -124,7 +124,7 @@ export default async function RoutePage({ params, searchParams }: { params: Prom
                       ) : (
                         <>
                           <Link href={`/admin/properties/${s.property_id}`} className="font-medium hover:underline">{s.address}</Link>
-                          <div className="text-xs text-slate-500">{s.client_name} · {s.service_minutes} min · {Math.round(s.drive_minutes)} min drive {s.notify_channel !== 'sms' && `· ${s.notify_channel === 'email' ? 'email' : 'voice call'}`}{s.to_resident && ' · to resident'}</div>
+                          <div className="text-xs text-slate-500">{s.client_name} · {s.service_minutes} min · {Math.round(s.drive_minutes)} min drive {s.notify_channel !== 'sms' && `· ${s.notify_channel === 'email' ? 'email' : 'voice call'}`}{s.to_resident && (s.resident_count > 1 ? ` · to ${s.resident_count} residents` : ' · to resident')}</div>
                         </>
                       )}
                       {s.status === 'blocked' && <div className="text-xs text-amber-800">! {s.block_reason ?? 'Blocked'}{s.note ? ` — “${s.note}”` : ''}</div>}

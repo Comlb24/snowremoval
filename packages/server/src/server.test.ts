@@ -175,7 +175,7 @@ describe('driver "On my way" message', () => {
     expect(first.result).toBe('sent');
     const again = await sendOnMyWay(dana, stop.id);
     expect(again).toEqual({ result: 'already_sent', at: (first as any).at });
-    const rows = await asSystem((tx) => tx.query<any>(`select * from notifications where dedupe_key = $1`, [`on_my_way:${stop.id}`]));
+    const rows = await asSystem((tx) => tx.query<any>(`select * from notifications where dedupe_key like $1`, [`on_my_way:${stop.id}:%`]));
     expect(rows).toHaveLength(1);
     expect(rows[0].status).toBe('sent');
     expect(rows[0].simulated).toBe(true);
@@ -467,24 +467,24 @@ describe('resident contact on a property', () => {
 
   it('sends updates to the resident instead of the owner, by the resident’s method', async () => {
     const ownerId = await createClient(admin, { name: 'Olivia Owner', phone: '506-555-0170', email: 'olivia@example.com', notifyChannel: 'sms' });
-    const id = await createProperty(admin, { ...base, clientId: ownerId, resident: { name: 'Rita Resident', email: 'rita@example.com', notifyChannel: 'email' } });
+    const id = await createProperty(admin, { ...base, clientId: ownerId, residents: [{ name: 'Rita Resident', email: 'rita@example.com', notifyChannel: 'email' }] });
     const rows = await rowsFor(await publishFor(id, -45));
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ client_id: ownerId, channel: 'email', to_address: 'rita@example.com', status: 'sent' });
     expect(rows[0].body).toMatch(/^Hi Rita,/);
     expect(JSON.stringify(rows)).not.toMatch(/olivia|Olivia|\+15065550170/);
-    expect(await getProperty(admin, id)).toMatchObject({ has_resident: true, resident_name: 'Rita Resident', resident_channel: 'email' });
+    expect(await getProperty(admin, id)).toMatchObject({ has_resident: true, residents: [{ name: 'Rita Resident', phone: null, email: 'rita@example.com', channel: 'email' }] });
   });
 
   it('clearing the resident sends waiting updates back to the owner', async () => {
     const ownerId = await createClient(admin, { name: 'Oscar Owner', phone: '506-555-0171', notifyChannel: 'sms' });
-    const id = await createProperty(admin, { ...base, address: '11 Rental Row', clientId: ownerId, resident: { name: '', phone: '506-555-0172', notifyChannel: 'sms' } });
+    const id = await createProperty(admin, { ...base, address: '11 Rental Row', clientId: ownerId, residents: [{ name: '', phone: '506-555-0172', notifyChannel: 'sms' }] });
     const routeId = await publishFor(id, 240);
     expect((await rowsFor(routeId)).map((r) => [r.to_address, r.status])).toEqual([['+15065550172', 'scheduled']]);
     // A save that leaves the resident out keeps it.
     await updateProperty(admin, id, { ...base, address: '11 Rental Row', clientId: ownerId });
     expect((await getProperty(admin, id)).has_resident).toBe(true);
-    await updateProperty(admin, id, { ...base, address: '11 Rental Row', clientId: ownerId, resident: null });
+    await updateProperty(admin, id, { ...base, address: '11 Rental Row', clientId: ownerId, residents: [] });
     const rows = await rowsFor(routeId);
     expect(rows.map((r) => [r.to_address, r.status])).toEqual([['+15065550172', 'cancelled'], ['+15065550171', 'scheduled']]);
     expect(rows[0].cancel_reason).toBe('Contact method changed');
@@ -492,7 +492,7 @@ describe('resident contact on a property', () => {
 
   it('the driver reaches the resident’s phone; drivers and clients cannot read resident details', async () => {
     const ownerId = await createClient(admin, { name: 'Pat Owner', phone: '506-555-0173', notifyChannel: 'sms' });
-    const id = await createProperty(admin, { ...base, address: '12 Rental Row', clientId: ownerId, resident: { name: 'Ray', phone: '506-555-0174', notifyChannel: 'sms' } });
+    const id = await createProperty(admin, { ...base, address: '12 Rental Row', clientId: ownerId, residents: [{ name: 'Ray', phone: '506-555-0174', notifyChannel: 'sms' }] });
     const routeId = await publishFor(id, 240);
     const r = await driverRoute(dana, routeId);
     expect((await revealPhone(dana, r!.stops[0].id)).phone).toBe('+15065550174');
@@ -502,21 +502,74 @@ describe('resident contact on a property', () => {
 
   it('the private status link greets the resident, and the owner when there is none', async () => {
     const ownerId = await createClient(admin, { name: 'Sky Owner', phone: '506-555-0177', notifyChannel: 'sms' });
-    const id = await createProperty(admin, { ...base, address: '13 Rental Row', clientId: ownerId, resident: { name: 'Tess Tenant', phone: '506-555-0178' } });
+    const id = await createProperty(admin, { ...base, address: '13 Rental Row', clientId: ownerId, residents: [{ name: 'Tess Tenant', phone: '506-555-0178' }] });
     const { token } = await createStatusLink(admin, id);
     expect((await statusByToken(token))!.firstName).toBe('Tess');
-    await updateProperty(admin, id, { ...base, address: '13 Rental Row', clientId: ownerId, resident: { name: '', phone: '506-555-0178' } });
+    await updateProperty(admin, id, { ...base, address: '13 Rental Row', clientId: ownerId, residents: [{ name: '', phone: '506-555-0178' }] });
     expect((await statusByToken(token))!.firstName).toBe('');
-    await updateProperty(admin, id, { ...base, address: '13 Rental Row', clientId: ownerId, resident: null });
+    await updateProperty(admin, id, { ...base, address: '13 Rental Row', clientId: ownerId, residents: [] });
     expect((await statusByToken(token))!.firstName).toBe('Sky');
+  });
+
+  it('sends every resident the message, each by their own method, and never twice to a shared number', async () => {
+    const ownerId = await createClient(admin, { name: 'Mia Owner', phone: '506-555-0180', notifyChannel: 'sms' });
+    const id = await createProperty(admin, {
+      ...base, address: '20 Rental Row', clientId: ownerId,
+      residents: [
+        { name: 'Ann Tenant', phone: '506-555-0181', notifyChannel: 'sms' },
+        { name: 'Bob Tenant', email: 'bob@example.com', notifyChannel: 'email' },
+        { name: 'Ann Again', phone: '506-555-0181', notifyChannel: 'sms' },
+      ],
+    });
+    const routeId = await publishFor(id, -45);
+    const rows = await rowsFor(routeId);
+    expect(rows.map((r) => [r.channel, r.to_address, r.status]).sort()).toEqual([['email', 'bob@example.com', 'sent'], ['sms', '+15065550181', 'sent']]);
+    expect(rows.find((r) => r.channel === 'sms')!.body).toMatch(/^Hi Ann,/);
+    expect(rows.find((r) => r.channel === 'email')!.body).toMatch(/^Hi Bob,/);
+    expect(JSON.stringify(rows)).not.toMatch(/\+15065550180/);
+    // Running the scheduler again sends nothing new.
+    await runSchedulerTick();
+    expect(await rowsFor(routeId)).toHaveLength(2);
+  });
+
+  it('a manual route message and the driver’s "On my way" reach every resident once', async () => {
+    const ownerId = await createClient(admin, { name: 'Ned Owner', phone: '506-555-0182', notifyChannel: 'sms' });
+    const id = await createProperty(admin, {
+      ...base, address: '21 Rental Row', clientId: ownerId,
+      residents: [{ name: 'Cy', phone: '506-555-0183', notifyChannel: 'sms' }, { name: 'Di', phone: '506-555-0184', notifyChannel: 'sms' }, { name: 'Ed', email: 'ed@example.com', notifyChannel: 'email' }],
+    });
+    const routeId = await publishFor(id, 240);
+    const manual = await sendManualMessage(admin, { target: { type: 'route', routeId }, body: 'Plow is delayed' });
+    expect(manual.queued).toBe(3);
+    const r = await driverRoute(dana, routeId);
+    await startShift(dana, routeId);
+    const first = await sendOnMyWay(dana, r!.stops[0].id);
+    expect(first.result).toBe('sent');
+    expect((await sendOnMyWay(dana, r!.stops[0].id)).result).toBe('already_sent');
+    const sent = await asSystem((tx) => tx.query<any>(`select to_address from notifications where route_id = $1 and dedupe_key like 'on_my_way:%'`, [routeId]));
+    expect(sent.map((n) => n.to_address).sort()).toEqual(['+15065550183', '+15065550184', 'ed@example.com']);
+  });
+
+  it('keeps the order of residents, the driver reaches the first phone, and 10 is the most', async () => {
+    const ownerId = await createClient(admin, { name: 'Ola Owner', phone: '506-555-0185', notifyChannel: 'sms' });
+    const mk = (n: number) => ({ name: `R${n}`, phone: `506-555-02${String(n).padStart(2, '0')}`, notifyChannel: 'sms' as const });
+    const id = await createProperty(admin, { ...base, address: '22 Rental Row', clientId: ownerId, residents: [{ name: 'Mail only', email: 'm@example.com', notifyChannel: 'email' }, mk(1), mk(2)] });
+    expect(((await getProperty(admin, id)).residents as any[]).map((r) => r.name)).toEqual(['Mail only', 'R1', 'R2']);
+    const routeId = await publishFor(id, 240);
+    const r = await driverRoute(dana, routeId);
+    expect((await revealPhone(dana, r!.stops[0].id)).phone).toBe('+15065550201');
+    const ten = Array.from({ length: 10 }, (_, i) => mk(i + 1));
+    await updateProperty(admin, id, { ...base, address: '22 Rental Row', clientId: ownerId, residents: ten });
+    expect((await getProperty(admin, id)).residents).toHaveLength(10);
+    await expect(updateProperty(admin, id, { ...base, address: '22 Rental Row', clientId: ownerId, residents: [...ten, mk(11)] })).rejects.toThrow(/at most 10/);
   });
 
   it('checks the resident has a contact for the chosen method', async () => {
     const ownerId = await createClient(admin, { name: 'Quinn Owner', phone: '506-555-0175', notifyChannel: 'sms' });
-    await expect(createProperty(admin, { ...base, clientId: ownerId, resident: { name: 'Only Name' } })).rejects.toThrow(/phone or email/);
-    await expect(createProperty(admin, { ...base, clientId: ownerId, resident: { phone: '506-555-0176', notifyChannel: 'email' } })).rejects.toThrow(/resident’s email/);
-    await expect(createProperty(admin, { ...base, clientId: ownerId, resident: { email: 'a@example.com', notifyChannel: 'sms' } })).rejects.toThrow(/resident’s phone/);
-    await expect(createProperty(admin, { ...base, clientId: ownerId, resident: { phone: '12', notifyChannel: 'sms' } })).rejects.toThrow(/valid phone/);
+    await expect(createProperty(admin, { ...base, clientId: ownerId, residents: [{ name: 'Only Name' }] })).rejects.toThrow(/phone or email/);
+    await expect(createProperty(admin, { ...base, clientId: ownerId, residents: [{ phone: '506-555-0176', notifyChannel: 'email' }] })).rejects.toThrow(/resident’s email/);
+    await expect(createProperty(admin, { ...base, clientId: ownerId, residents: [{ email: 'a@example.com', notifyChannel: 'sms' }] })).rejects.toThrow(/resident’s phone/);
+    await expect(createProperty(admin, { ...base, clientId: ownerId, residents: [{ phone: '12', notifyChannel: 'sms' }] })).rejects.toThrow(/valid phone/);
   });
 });
 

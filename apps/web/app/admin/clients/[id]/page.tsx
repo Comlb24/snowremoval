@@ -159,7 +159,10 @@ export default async function ClientPage({ params, searchParams }: { params: Pro
                       {p.instructions && <div className="text-slate-600">Driver notes: {p.instructions}</div>}
                       {p.has_resident && (
                         <div className="text-xs text-sky-800">
-                          Resident{p.resident_name ? ` ${p.resident_name}` : ''}{p.resident_phone ? ` · ${phone(p.resident_phone)}` : ''}{p.resident_email ? ` · ${p.resident_email}` : ''}. Updates go to them, not to this client.
+                          {p.residents.length > 1 ? `${p.residents.length} residents get the updates, not this client:` : 'Resident (gets the updates, not this client):'}
+                          {p.residents.map((r: any, i: number) => (
+                            <div key={i}>{r.name || 'Resident'}{r.phone ? ` · ${phone(r.phone)}` : ''}{r.email ? ` · ${r.email}` : ''}</div>
+                          ))}
                         </div>
                       )}
                       {p.office_notes && <div className="text-xs text-amber-800">Office note: {p.office_notes}</div>}

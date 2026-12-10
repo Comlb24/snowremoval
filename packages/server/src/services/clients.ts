@@ -36,7 +36,7 @@ export async function getClient(user: SessionUser, clientId: string) {
     const properties = await tx.query<any>(
       `select p.*, d.quoted_amount::float8 as quoted_amount, coalesce(d.office_notes, '') as office_notes, ${RESIDENT_COLUMNS},
               exists (select 1 from status_links l where l.property_id = p.id and l.revoked_at is null) as has_status_link
-         from properties p left join property_admin_details d on d.property_id = p.id left join property_residents pr on pr.property_id = p.id
+         from properties p left join property_admin_details d on d.property_id = p.id
         where p.client_id = $1 order by p.created_at`,
       [clientId],
     );
@@ -105,29 +105,26 @@ async function insertProperty(tx: Tx, p: PropertyInput, source: string) {
     [p.clientId, p.address, p.lat, p.lng, source, p.instructions, p.serviceMinutes, p.active, p.equipment],
   );
   await saveAdminDetails(tx, row.id, p);
-  await saveResident(tx, row.id, p);
+  await saveResidents(tx, row.id, p);
   return row.id;
 }
 
-/** Store the resident contact, or remove it so updates go back to the owner. */
-async function saveResident(tx: Tx, propertyId: string, p: PropertyInput) {
-  if (p.resident === undefined) return;
-  if (!p.resident) {
-    await tx.query('delete from property_residents where property_id = $1', [propertyId]);
-    return;
+/** Store the residents (in the order given), or remove them all so updates go back to the owner. Left out: no change. */
+async function saveResidents(tx: Tx, propertyId: string, p: PropertyInput) {
+  if (p.residents === undefined) return;
+  await tx.query('delete from property_residents where property_id = $1', [propertyId]);
+  for (const [i, r] of p.residents.entries()) {
+    await tx.query(
+      `insert into property_residents (property_id, name, phone, email, notify_channel, position) values ($1, $2, $3, $4, $5, $6)`,
+      [propertyId, r.name, r.phone ?? null, r.email ?? null, r.notifyChannel, i],
+    );
   }
-  const r = p.resident;
-  await tx.query(
-    `insert into property_residents (property_id, name, phone, email, notify_channel) values ($1, $2, $3, $4, $5)
-     on conflict (property_id) do update set name = excluded.name, phone = excluded.phone, email = excluded.email,
-       notify_channel = excluded.notify_channel, updated_at = now()`,
-    [propertyId, r.name, r.phone ?? null, r.email ?? null, r.notifyChannel],
-  );
 }
 
-/** Admin-only resident columns, for joining onto a property row. */
-const RESIDENT_COLUMNS = `pr.name as resident_name, pr.phone as resident_phone, pr.email as resident_email, pr.notify_channel as resident_channel,
-              (pr.property_id is not null) as has_resident`;
+/** Admin-only resident columns, for a property row `p`: the list of residents in order, and whether there are any. */
+const RESIDENT_COLUMNS = `coalesce((select jsonb_agg(jsonb_build_object('name', r.name, 'phone', r.phone, 'email', r.email, 'channel', r.notify_channel) order by r.position, r.created_at)
+                                     from property_residents r where r.property_id = p.id), '[]'::jsonb) as residents,
+              exists (select 1 from property_residents r where r.property_id = p.id) as has_resident`;
 
 async function saveAdminDetails(tx: Tx, propertyId: string, p: PropertyInput) {
   await tx.query(
@@ -208,7 +205,7 @@ export async function updateProperty(user: SessionUser, propertyId: string, raw:
     );
     if (!row) throw new Error('Property not found');
     await saveAdminDetails(tx, propertyId, p);
-    await saveResident(tx, propertyId, p);
+    await saveResidents(tx, propertyId, p);
   });
   await refreshRoutesFor('select distinct route_id from route_stops where property_id = $1', propertyId);
 }
@@ -227,7 +224,7 @@ export async function getProperty(user: SessionUser, propertyId: string) {
       `select p.*, d.quoted_amount::float8 as quoted_amount, coalesce(d.office_notes, '') as office_notes, c.name as client_name, ${RESIDENT_COLUMNS},
               exists (select 1 from status_links l where l.property_id = p.id and l.revoked_at is null) as has_status_link
          from properties p join clients c on c.id = p.client_id left join property_admin_details d on d.property_id = p.id
-         left join property_residents pr on pr.property_id = p.id where p.id = $1`,
+         where p.id = $1`,
       [propertyId],
     );
     return property ?? null;
@@ -242,8 +239,7 @@ export async function listProperties(user: SessionUser, search = '') {
       `select p.id, p.address, p.active, p.equipment, p.instructions, c.id as client_id, c.name as client_name,
               d.quoted_amount::float8 as quoted_amount, coalesce(d.office_notes, '') as office_notes, ${RESIDENT_COLUMNS}
          from properties p join clients c on c.id = p.client_id left join property_admin_details d on d.property_id = p.id
-         left join property_residents pr on pr.property_id = p.id
-        where p.kind = 'home' and ($1 = '' or p.address ilike '%' || $1 || '%' or c.name ilike '%' || $1 || '%' or pr.name ilike '%' || $1 || '%')
+        where p.kind = 'home' and ($1 = '' or p.address ilike '%' || $1 || '%' or c.name ilike '%' || $1 || '%' or exists (select 1 from property_residents r where r.property_id = p.id and r.name ilike '%' || $1 || '%'))
         order by p.active desc, p.address`,
       [search.trim()],
     ),

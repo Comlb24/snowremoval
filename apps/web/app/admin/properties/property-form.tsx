@@ -1,9 +1,9 @@
 import { EQUIPMENT, EQUIPMENT_LABELS } from '@snow/core';
 import { btn, Field, input, Tag } from '@/components/ui';
-import { COMING_SOON } from '@/lib/features';
 import { phone } from '@/lib/format';
 import { savePropertyAction } from '../actions';
 import { AddressInput } from './address-input';
+import { ResidentFields } from './resident-fields';
 
 /** Add or edit a property. Used on the Properties tab and from a client's page. */
 export function PropertyForm({
@@ -19,7 +19,6 @@ export function PropertyForm({
 }) {
   const p = property;
   const owner = p?.client_id ?? clientId ?? '';
-  const residentChannel = p?.resident_channel ?? 'sms';
   return (
     <form action={savePropertyAction} className="space-y-5">
       {p && <input type="hidden" name="propertyId" value={p.id} />}
@@ -44,34 +43,15 @@ export function PropertyForm({
       <fieldset className="rounded-xl border border-slate-200 bg-slate-50 p-4">
         <legend className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-sm font-semibold text-slate-900">
           <span className="whitespace-nowrap">Resident contact <span className="font-normal text-slate-500">(optional)</span></span>
-          {p?.has_resident && <span className="whitespace-nowrap"><Tag tone="info">Updates go to resident</Tag></span>}
+          {p?.has_resident && <span className="whitespace-nowrap"><Tag tone="info">{(p.residents?.length ?? 0) > 1 ? `Updates go to ${p.residents.length} residents` : 'Updates go to resident'}</Tag></span>}
         </legend>
         <p className="mb-3 text-sm text-slate-600">
-          For rentals or buildings where the people living there should get service updates instead of the owner.
+          For rentals or buildings where the people living there should get service updates instead of the owner. Add up to 10 residents. Each one gets every message, by their own method.
         </p>
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Field label="Resident name"><input name="residentName" autoComplete="off" defaultValue={p?.resident_name ?? ''} placeholder="e.g. Alex Martin" className={input} /></Field>
-          <Field label="Resident email"><input name="residentEmail" type="email" autoComplete="off" defaultValue={p?.resident_email ?? ''} placeholder="alex@example.com" className={input} /></Field>
-          <Field label="Resident phone"><input name="residentPhone" type="tel" autoComplete="off" defaultValue={p?.resident_phone ? phone(p.resident_phone) : ''} placeholder="506-555-0123" className={input} /></Field>
-        </div>
-        <fieldset className="mt-3">
-          <legend className="mb-1 text-sm font-medium text-slate-700">Send resident updates by</legend>
-          <div className="flex flex-wrap gap-4">
-            {[['sms', 'SMS'], ['email', 'Email'], ['voice', 'Phone call']].map(([v, l]) => {
-              // Phone calls are not live yet. A resident already set to calls keeps the choice, so saving never drops it.
-              const off = v === 'voice' && COMING_SOON.voiceCalls && residentChannel !== 'voice';
-              return (
-                <label key={v} className={`inline-flex items-center gap-2 text-sm ${off ? 'text-slate-400' : ''}`}>
-                  <input type="radio" name="residentChannel" value={v} defaultChecked={v === residentChannel} disabled={off} /> {l}
-                  {v === 'voice' && COMING_SOON.voiceCalls && ' (coming soon)'}
-                </label>
-              );
-            })}
-          </div>
-        </fieldset>
+        <ResidentFields initial={(p?.residents ?? []).map((r: any) => ({ name: r.name ?? '', email: r.email ?? '', phone: r.phone ? phone(r.phone) : '', channel: r.channel ?? 'sms' }))} />
         <p className="mt-3 text-xs text-slate-500">
           ⓘ If no resident information is filled out, updates are sent to the owner’s contact by default.
-          {p?.has_resident && ' To send updates to the owner again, clear the name, email and phone.'}
+          {p?.has_resident && ' To send updates to the owner again, remove every resident.'}
         </p>
       </fieldset>
 
