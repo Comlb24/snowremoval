@@ -614,6 +614,30 @@ describe('deleting your own account (phone app)', () => {
   });
 });
 
+describe('office sets a new password', () => {
+  it('works for drivers and clients, and clears earlier wrong tries so they can sign in at once', async () => {
+    const { setAccountPassword, createDriver } = await import('./index');
+    const id = await createDriver(admin, { fullName: 'Forgetful Driver', email: 'Forgetful@Example.com' });
+    await asSystem((tx) => tx.query(`insert into login_attempts (email, ip) values ('forgetful@example.com', '10.2.2.2'), ('other@example.com', '10.2.2.2')`));
+    await setAccountPassword(admin, id, 'new-pass-123');
+    expect(await count(`select count(*)::int as n from login_attempts where email = 'forgetful@example.com'`)).toBe(0);
+    expect(await count(`select count(*)::int as n from login_attempts where email = 'other@example.com'`)).toBe(1);
+    await expect(setAccountPassword(admin, DEMO.clientUser, 'client-pass-123')).resolves.toBeUndefined();
+  });
+
+  it('only admins can do it, never for admins or deleted accounts, and the password needs 8+ characters', async () => {
+    const { setAccountPassword, createDriver, deleteOwnAccount } = await import('./index');
+    await expect(setAccountPassword(dana, DEMO.driver2, 'sneaky-pass-1')).rejects.toThrow(/access/);
+    await expect(setAccountPassword(jane, DEMO.clientUser, 'sneaky-pass-1')).rejects.toThrow(/access/);
+    await expect(setAccountPassword(admin, DEMO.admin, 'admin-pass-123')).rejects.toThrow('Account not found');
+    await expect(setAccountPassword(admin, randomUUID(), 'whatever-123')).rejects.toThrow('Account not found');
+    await expect(setAccountPassword(admin, DEMO.driver1, 'short')).rejects.toThrow(/at least 8 characters/);
+    const id = await createDriver(admin, { fullName: 'Gone Driver', email: 'gone.driver@example.com' });
+    await deleteOwnAccount({ id, role: 'driver' });
+    await expect(setAccountPassword(admin, id, 'back-again-123')).rejects.toThrow(/deleted/);
+  });
+});
+
 describe('sign-in limits (password guessing)', () => {
   const ok = async () => 'user-1';
   const wrong = async () => null;

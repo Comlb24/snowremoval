@@ -115,6 +115,28 @@ export async function setDriverActive(user: SessionUser, driverId: string, activ
   await asUser(user, (tx) => tx.query(`update profiles set active = $2 where id = $1 and role = 'driver' and (email is not null or not $2)`, [driverId, active]));
 }
 
+const newPasswordInput = z.string().min(8, 'The new password must be at least 8 characters').max(72, 'The new password must be 72 characters or fewer');
+
+/**
+ * The office sets a new password for a driver's or client's sign-in, for example when they forget it.
+ * Admin passwords are not changed here. A deleted account (email removed) cannot get a password back.
+ * Earlier wrong tries for that email are cleared, so a locked-out person can sign in at once.
+ * In the development demo sign-in there are no passwords, so only the checks run.
+ */
+export async function setAccountPassword(user: SessionUser, accountId: string, rawPassword: unknown) {
+  requireRole(user, 'admin');
+  const password = newPasswordInput.parse(rawPassword);
+  const [p] = await asUser(user, (tx) => tx.query<{ role: string; email: string | null }>('select role, email from profiles where id = $1', [accountId]));
+  if (!p || (p.role !== 'driver' && p.role !== 'client')) throw new Error('Account not found');
+  if (!p.email) throw new Error('This account was deleted, so it has no sign-in to change');
+  if (config().authMode === 'supabase') {
+    const { supabaseAdmin } = await import('../adapters/supabase');
+    const { error } = await supabaseAdmin().auth.admin.updateUserById(accountId, { password });
+    if (error) throw new Error(`Could not set the password: ${error.message}`);
+  }
+  await asSystem((tx) => tx.query('delete from login_attempts where email = $1', [p.email!.trim().toLowerCase()]));
+}
+
 /**
  * A driver or client deletes their own app account (App Store rule 5.1.1(v)).
  * The sign-in is removed for good: the auth email is replaced, the password is scrambled and the user is banned.

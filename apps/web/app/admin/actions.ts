@@ -203,6 +203,18 @@ export async function createClientLoginAction(f: FormData) {
   redirect(`/admin/clients/${clientId}?msg=Client+sign-in+created`);
 }
 
+/** Set a new password for a driver's or client's sign-in. `back` is the page to return to. */
+export async function setAccountPasswordAction(f: FormData) {
+  const user = await requirePageRole('admin');
+  const page = str(f, 'back').startsWith('/admin/') ? str(f, 'back') : '/admin';
+  try {
+    await S.setAccountPassword(user, str(f, 'accountId'), String(f.get('password') ?? ''));
+  } catch (e) {
+    back(page, e);
+  }
+  redirect(`${page}${page.includes('?') ? '&' : '?'}msg=${encodeURIComponent('New password saved. Give it to them privately.')}`);
+}
+
 export async function setDriverActiveAction(f: FormData) {
   const user = await requirePageRole('admin');
   await S.setDriverActive(user, str(f, 'driverId'), str(f, 'active') === 'true');

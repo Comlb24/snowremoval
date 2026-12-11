@@ -6,6 +6,7 @@ import { localDate, localTime } from '@snow/core';
 import { btn, Card, Field, input, Notice, PageHeader, Tag } from '@/components/ui';
 import { requirePageRole } from '@/lib/session';
 import { day, dt, money, t } from '@/lib/format';
+import { SetPassword } from '../../set-password';
 import { deleteDriverRateAction, deleteShiftBlockAction, editShiftBlockAction, setDriverRateAction } from '../../actions';
 
 const hrs = (h: number) => h.toFixed(2);
@@ -120,6 +121,12 @@ export default async function DriverPayPage({ params, searchParams }: { params: 
         </Card>
 
         <div className="min-w-0 space-y-4">
+          {driver.email && config().authMode === 'supabase' && (
+            <Card title="Sign-in">
+              <p className="mb-2 text-sm text-slate-700">Signs in as {driver.email}</p>
+              <SetPassword accountId={driver.id} back={`/admin/drivers/${driver.id}`} />
+            </Card>
+          )}
           <Card title="Hourly rate">
             <form action={setDriverRateAction} className="space-y-3">
               {hidden}

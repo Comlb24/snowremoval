@@ -9,6 +9,7 @@ import { btn, Card, Field, input, LinkButton, Notice, PageHeader, SimTag, Status
 import { day, dt, money as fmtMoney, phone } from '@/lib/format';
 import { createClientLoginAction, deletePaymentAction, recordPaymentAction, sendMessageAction, updateClientAction } from '../../actions';
 import { Balance } from '../balance';
+import { SetPassword } from '../../set-password';
 
 export default async function ClientPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ msg?: string; error?: string; edit?: string }> }) {
   const user = await requirePageRole('admin');
@@ -57,6 +58,11 @@ export default async function ClientPage({ params, searchParams }: { params: Pro
             <Row label="Notifications">{client.opted_out ? <span className="text-rose-700">Opted out{client.opted_out_at ? ` on ${day(client.opted_out_at)}` : ''}</span> : 'On'}</Row>
             <Row label="App sign-in">{client.user_id ? `${client.login_email}${client.login_active === false ? ' (turned off)' : ''}` : 'Not set up'}</Row>
           </dl>
+          {client.user_id && client.login_email && (
+            <div className="mt-3">
+              <SetPassword accountId={client.user_id} back={`/admin/clients/${client.id}`} />
+            </div>
+          )}
           <details id="edit" open={sp.edit === '1'} className="group mt-4 border-t border-slate-100 pt-4">
             <summary className="cursor-pointer text-sm font-medium text-sky-800">Edit details</summary>
             <div className="mt-3">
