@@ -63,8 +63,8 @@ export default function PrivacyPage() {
               we record that it was viewed.
             </li>
             <li>
-              <strong>Camera and photos:</strong> the phone app asks for camera or photo library access only when a driver chooses to add a driveway photo. We do not
-              read any other photos on the phone.
+              <strong>Camera and photos:</strong> the phone app, or the driver&rsquo;s web browser, asks for camera or photo library access only when a driver chooses to add a
+              driveway photo. We do not read any other photos on the phone.
             </li>
           </ul>
           <p>We do not track your location, and we do not collect information for advertising.</p>
